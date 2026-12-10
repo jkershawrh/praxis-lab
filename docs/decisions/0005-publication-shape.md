@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted
+Superseded by ADR 0007. The decision below is kept as history; it no longer
+describes where the quickstart is published.
 
 ## Decision
 
