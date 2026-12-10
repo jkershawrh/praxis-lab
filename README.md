@@ -220,7 +220,9 @@ routing driven by a classifier is proven end to end in
 [`spike/semantic-routing/`](spike/semantic-routing/README.md) and recorded in
 [ADR 0008](docs/decisions/0008-semantic-routing-two-stage.md). It stays lab-only
 because it needs a custom Praxis build and a cross-namespace NetworkPolicy grant;
-the tracks keep the published-image boundary.
+the tracks keep the published-image boundary. OpenShift AI is expected to fold
+llm-d-sc into the gateway as the `model_selection` semantic selector, which would
+collapse the spike to a single filter.
 
 ## Production considerations
 

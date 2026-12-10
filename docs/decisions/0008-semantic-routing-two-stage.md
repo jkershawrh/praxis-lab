@@ -19,7 +19,8 @@ three independent reasons found in source and confirmed with `--validate`:
 
 1. Condition evaluation passes the original request as the header source
    (`should_execute_bound_selected`), so a header injected by `http_callout` is
-   invisible to a later filter in the same chain.
+   invisible to a later filter in the same chain. The underlying cause is
+   ordering, not impossibility: see [Forward path](#forward-path-the-same-hop-seam-already-exists).
 2. Moving the model rewrite into a branch chain to work around (1) is refused:
    "body hooks never execute for branch filters".
 3. Two cluster-selecting filters before one `load_balancer` are refused, so
@@ -79,5 +80,61 @@ routing signal can only come from the classifier.
   gateway remains available when the classifier does not. The degraded path
   also stays unforgeable, because no branch fires and nothing re-stamps the
   routing header.
-- If upstream later exposes classification results to same-hop conditions, this
-  ADR should be revisited and the two stages collapsed.
+- This two-stage shape is a **bridge**, not a recommendation. See
+  [Forward path](#forward-path-the-same-hop-seam-already-exists).
+
+## Forward path: the same-hop seam already exists
+
+The explanation above is about *when* a classifier's answer exists, not about
+whether one hop can route on it. Two different mutation channels apply at two
+different times:
+
+```
+crates/protocol/src/http/pingora/handler/request_filter/pipeline.rs
+:181  apply_pre_read_mutations(session, &mut request, &pre_read.mutations)
+      // body-phase (pre-read) mutations land on the request immediately
+:610  apply_pending_header_mutations(...)
+      // ordinary pending mutations land only when the request is forwarded
+```
+
+`http_callout` produces its result at the branch point, after body read, so its
+mutations travel on the pending channel at `:610` — after every `on_request`
+filter has already run. A filter that classifies *during body pre-read* and uses
+the pre-read channel has no such limit: downstream routing in the same chain
+sees its stamp.
+
+Upstream is building exactly that. `model_selection` has two modes, and
+`auto_route` is the semantic one:
+
+- `respect_client` (default) — require a valid body `model`, stamp it, never
+  classify.
+- `auto_route` — disregard client preference, invoke a platform selector, and
+  write the chosen public model into **both the body and the routing header**.
+
+The seam is the `SemanticModelSelector` trait
+(`filters/src/inference/model_selection.rs`). Its contract is stronger than this
+spike in three ways:
+
+| Concern | This spike | `auto_route` selector |
+|---------|-----------|------------------------|
+| client bias | strip `x-complexity`, re-stamp from the callout branch | selector input has **no `model` member**; client intent cannot bias selection |
+| who owns the stamp | ingress config, order-sensitive | the filter owns the final body model and routing stamp |
+| degradation | 200 with no header, because `http_callout` rejects non-2xx | selector returns a `Rejection`; 429/503 keep their status, body, and headers |
+
+That last row matters: "degrade to 200 with no routing header" is an artifact of
+`http_callout`, not a design ideal. The platform contract expresses degradation
+as a policy decision instead.
+
+State of the seam in the public tree today: the filter, both modes, the trait,
+and its tests are present, but no production selector implementation ships —
+`install_pipeline_extensions` installs none, so `auto_route` returns
+`503 semantic_unavailable` in that build. An OpenShift AI deployment is expected
+to wire llm-d-sc as the selector. When a published image carries that wiring,
+this ADR and the whole two-stage spike should be retired in favour of a single
+`model_selection` filter.
+
+Two constraints carried forward from the current filter docs, because they
+shape any adapter built on it: selection initially covers only
+`POST /v1/chat/completions`, and bypassed requests retain client-supplied
+routing-header values, so any chain that routes on the selection header must be
+guarded with method/path `conditions`.

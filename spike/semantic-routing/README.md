@@ -43,8 +43,10 @@ result key. It applies no thresholds.
 
 ## Why two stages
 
-Three constraints rule out the obvious single-hop design, and each was
-confirmed rather than assumed.
+Three constraints rule out the obvious single-hop design when the classifier's
+answer arrives through `http_callout`. Each was confirmed rather than assumed.
+They do not rule out a purpose-built filter — see
+[Forward path](#forward-path-this-becomes-one-filter).
 
 **1. A filter condition only ever sees the original client headers.**
 `should_execute_bound_selected` passes `req` as the header source, so a header
@@ -206,6 +208,38 @@ This is worth stating plainly because it is a cross-team dependency, not a
 manifest detail: the gateway team cannot make content-based routing work without
 a change in the namespace that owns the classifier. Budget for that conversation
 the same way you would budget for an API key.
+
+## Forward path: this becomes one filter
+
+The two-stage split exists because `http_callout` cannot deliver its answer
+early enough for a same-hop route. That is a timing property, not a limit of the
+design: body-phase (pre-read) header mutations are applied to the request
+immediately (`pipeline.rs:181`), while pending mutations — where a callout's
+result travels — are applied only at forward time (`pipeline.rs:610`), after
+every `on_request` filter has run.
+
+Upstream is building the single-hop version. `model_selection` has an
+`auto_route` mode that disregards client preference, invokes a platform selector
+during body pre-read, and writes the chosen model into both the body and the
+routing header. The seam is the `SemanticModelSelector` trait. It is stronger
+than this spike on every axis that matters here:
+
+| Concern | This spike | `auto_route` selector |
+|---------|-----------|------------------------|
+| client bias | strip + re-stamp | selector input has no `model` member |
+| stamp ownership | ingress config, order-sensitive | the filter owns body and stamp |
+| degradation | 200 with no header (a `http_callout` artifact) | `Rejection`; 429/503 keep status |
+
+In the public tree the filter and trait ship, but no production selector is
+installed — `auto_route` returns `503 semantic_unavailable`. An OpenShift AI
+deployment is expected to wire llm-d-sc as that selector. When a published image
+carries it, this spike should be retired: no custom build, no shim, no second
+hop. See [ADR 0008](../../docs/decisions/0008-semantic-routing-two-stage.md).
+
+What survives that transition is the evidence: the classifier separates these
+prompts at ~0.999, the routing policy is expressible in stock filters, the
+NetworkPolicy grant is still required, and "degrade without breaking requests"
+is still the property to test.
 
 ## What does not ship
 
