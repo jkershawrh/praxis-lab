@@ -4,6 +4,10 @@ A customer wants the gateway to choose a model *from the content of the
 request*, not from a static list of candidates: a short factual question should
 land on a small model, a proof should land on the Intel accelerator backend.
 This spike wires that behaviour end to end and records what was measured and how.
+Two shapes were measured on the live cluster: a two-stage gateway (works on the
+published image plus one custom stage) and a one-hop gateway (`model_selection`
+with a wired selector). Both are green; see
+[Forward path, exercised](#forward-path-exercised-one-hop-measured).
 
 This material is **lab-only**. It does not ship in the published quickstart,
 which keeps its verified single-upstream boundary. See
@@ -46,7 +50,7 @@ result key. It applies no thresholds.
 Three constraints rule out the obvious single-hop design when the classifier's
 answer arrives through `http_callout`. Each was confirmed rather than assumed.
 They do not rule out a purpose-built filter — see
-[Forward path](#forward-path-this-becomes-one-filter).
+[Forward path, exercised](#forward-path-exercised-one-hop-measured).
 
 **1. A filter condition only ever sees the original client headers.**
 `should_execute_bound_selected` passes `req` as the header source, so a header
@@ -154,6 +158,10 @@ Measured, on a live cluster (`agma-spike` namespace):
 | a client header cannot force a route | pass (`make verify`): two spoof attempts both ignored |
 | classifier down does not break requests | pass (`make verify-failopen`): 200 on the default route |
 | forged header cannot force a route while the classifier is down | pass (`make verify-failopen`) |
+| one hop: `model_selection` + selector routes without a second gateway | pass (`make verify-single`): 5/5, both prompts correct |
+| one hop ignores both a forged routing header and a forged body model | pass (`make verify-single`) |
+| one hop serves a request that omits `model` entirely | pass (`make verify-single`) |
+| one hop degrades to the default model with the classifier down | pass (`make verify-single-degraded`): 2/2 |
 
 All rows are measured. Nothing here is projected. The commands in
 [Run it](#run-it) reproduce every row.
@@ -165,6 +173,7 @@ Digests used:
 | `classify-shim:spike` | `sha256:3ae82cfd8bbb9b53f50fcd65032219c7d6495a0b6812d2bb6a7526192d5df9b9` |
 | Praxis 0.14.0, stock (policy stage) | `sha256:62bdf736829d8f2855c0a84bd1f80680aac379a263838835383cde8a56dfaedb` |
 | Praxis 0.14.0 + `http-callout-filter` (ingress) | `sha256:831b08656d4869aab3c4b7f77441be79ae26a390986f47b61118589143bf2dbf` |
+| upstream `main` + `semantic-http-selector` (one hop) | `sha256:1b4df2da12e89e95ddcb0df7d01398d238c98694f7914711c5689644a138fc32` |
 
 The stock pin is the `linux/amd64` platform manifest, not the tag's index
 (`sha256:4b308354…`). Pinning the platform manifest is deliberate: it removes
@@ -183,6 +192,15 @@ make deploy           # ConfigMaps generated from praxis/*.yaml, then rollout
 make verify           # routing + client-header spoofing resistance
 make verify-failopen  # classifier scaled to zero; requests still served
 make undeploy         # remove everything this spike created
+```
+
+The one-hop experiment is a separate path with the same outcome:
+
+```bash
+make build-semantic          # clone upstream main, apply patch/, build (~15-25 min)
+make deploy-single           # one-stage gateway
+make verify-single           # 5/5: both prompts, forged header, forged model, no model
+make verify-single-degraded  # classifier at zero; default model, still not client-controlled
 ```
 
 `make validate` checks the policy stage against the published image locally
@@ -232,23 +250,86 @@ than this spike on every axis that matters here:
 
 In the public tree the filter and trait ship, but no production selector is
 installed — `auto_route` returns `503 semantic_unavailable`. An OpenShift AI
-deployment is expected to wire llm-d-sc as that selector. When a published image
-carries it, this spike should be retired: no custom build, no shim, no second
-hop. See [ADR 0008](../../docs/decisions/0008-semantic-routing-two-stage.md).
+deployment is expected to wire llm-d-sc as that selector.
+
+## Forward path, exercised: one hop, measured
+
+This section is no longer a prediction. The selector seam was implemented,
+built, deployed, and verified on the same two backends.
+
+**What ran.** Upstream `main` (`9c9ffd6`) plus
+`patch/semantic-http-selector.patch`, built in-cluster with
+`PRAXIS_AI_FEATURES=full,semantic-http-selector` and pushed as
+`praxis-ai-semantic@sha256:1b4df2da12e89e95ddcb0df7d01398d238c98694f7914711c5689644a138fc32`.
+The patch adds one `SemanticModelSelector` over the existing sub-request client,
+configured entirely from the environment, gated so an unpatched build is
+unchanged. `praxis/single.yaml` is the whole policy:
+
+```
+model_selection (auto_route, POST /v1/chat/completions)
+  -> router on X-Gateway-Model-Name
+  -> load_balancer
+```
+
+There is no model-rewrite filter: selection writes the backend's own model name,
+which is the contract both backends enforce with a 404.
+
+**Result — `make verify-single`, 5/5:**
+
+| Check | Outcome |
+|-------|---------|
+| "What is the capital of Portugal?" | `qwen25-3b-cpu` |
+| "Prove by induction that the sum of the first n odd numbers is n squared." | `gaudi-qwen3-14b` |
+| forged `X-Gateway-Model-Name: qwen25-3b-cpu` on the proof prompt | `gaudi-qwen3-14b` |
+| forged body `model: qwen25-3b-cpu` on the proof prompt | `gaudi-qwen3-14b` |
+| request with **no** `model` at all | `qwen25-3b-cpu` |
+
+**Result — `make verify-single-degraded`, classifier at zero replicas, 2/2:**
+request served on the default `gaudi-qwen3-14b`; a forged header still cannot
+divert it. The degraded path is fail-open *and* still not client-controlled.
+
+**Why it works, in one line.** `model_selection` runs during body pre-read; its
+stamp is applied by `apply_pre_read_mutations` (`pipeline.rs:181`) *before* the
+main request phase runs `on_request`, where `router` reads headers. That single
+phase boundary is the entire difference from the two-stage workaround.
+
+| Concern | Two-stage spike | One-hop selector (measured) |
+|---------|-----------------|------------------------------|
+| hops | 2 gateways | 1 |
+| client bias | strip + re-stamp in config | selector input has no `model` member |
+| stamp ownership | ingress config, order-sensitive | the filter owns body and stamp |
+| model rewrite | required filter | not needed — selection writes the served name |
+| degradation | shim returns 200 with no header | default model, request still 200 |
+
+**Residual gap, documented rather than hidden.** `model_selection` is conditioned
+on `POST /v1/chat/completions`, so any other method or path bypasses it and keeps
+client routing headers. A non-chat request such as `GET /v1/chat/completions`
+with a forged header can therefore reach the small cluster. It is cosmetic for
+chat traffic, but it is the same class of bug as the strip in the two-stage
+design, and it must be closed (method-scoped routes, or selection that also
+handles bypass) before this is more than a lab result.
+
+**What this does not change.** The selector is a lab patch, not a published
+artifact. No released Praxis image carries `semantic-http-selector`, so the
+adoption story is still "custom build". When a published image carries the
+selector, this spike should be retired: no patch, no shim, no second hop. See
+[ADR 0008](../../docs/decisions/0008-semantic-routing-two-stage.md).
 
 What survives that transition is the evidence: the classifier separates these
 prompts at ~0.999, the routing policy is expressible in stock filters, the
-NetworkPolicy grant is still required, and "degrade without breaking requests"
-is still the property to test.
+NetworkPolicy grant is still required, and "degrade without breaking requests,
+without becoming client-controlled" is still the property to test — now proven
+in both topologies.
 
 ## What does not ship
 
 - **Nothing here is in the published quickstart.** That repository keeps its
   verified single-upstream boundary and its own pinned Praxis version.
-- **No published Praxis image carries `http_callout`.** It is gated behind the
-  `http-callout-filter` cargo feature, off in release builds. The ingress stage
-  therefore requires a custom build, which is a real adoption cost and the
-  reason this is a spike rather than a recommendation.
+- **No published Praxis image carries `http_callout`, and none carries
+  `semantic-http-selector`.** Both are cargo features off in release builds. The
+  single-hop path still needs a custom build, which is a real adoption cost and
+  the reason this is a spike rather than a recommendation — the hop count
+  changed, the shipping story did not.
 - **The classifier is not a router.** llm-d-sc supplies evidence only. Any
   claim that it "routes" would be wrong.
 - **Model-name rewriting is mandatory, not cosmetic.** Both backends return
@@ -271,3 +352,6 @@ is still the property to test.
 | `deploy/spike.yaml` | workload manifests (no ConfigMaps; generated) |
 | `deploy/netpol.yaml` | the cross-namespace grant the classifier requires |
 | `deploy/verify.py`, `deploy/verify-pod.yaml` | assertion-based end-to-end checks |
+| `praxis/single.yaml` | one-hop policy: `model_selection` → `router` → `load_balancer` |
+| `patch/semantic-http-selector.patch` | `SemanticModelSelector` seam against upstream `main` |
+| `deploy/single.yaml` | one-hop Deployment + Service with the selector env |

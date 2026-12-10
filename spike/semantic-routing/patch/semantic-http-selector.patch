@@ -1,0 +1,350 @@
+diff --git a/filters/Cargo.toml b/filters/Cargo.toml
+index cc19c0e..40412c9 100644
+--- a/filters/Cargo.toml
++++ b/filters/Cargo.toml
+@@ -61,6 +61,10 @@ full = ["standard"]
+ # Experimental: the generic http_callout filter. Work in progress; the config
+ # surface may change. Activates the `experimental` marker.
+ http-callout-filter = ["experimental", "dep:serde_json_path"]
++# Experimental: an HTTP-backed `SemanticModelSelector` for `model_selection`
++# `mode: auto_route`. Classifier endpoint, timeout, and label-to-model map come
++# from the environment; unset means `auto_route` keeps returning 503.
++semantic-http-selector = ["experimental"]
+ # Experimental: the azure_ad (Entra ID) upstream authentication filter. Work in
+ # progress; the config surface may change. Activates the `experimental` marker.
+ azure-ad-filter = ["experimental"]
+diff --git a/filters/src/inference/mod.rs b/filters/src/inference/mod.rs
+index ea8c7dc..1b90613 100644
+--- a/filters/src/inference/mod.rs
++++ b/filters/src/inference/mod.rs
+@@ -7,8 +7,12 @@ mod llmisvc_model_provider_resolver;
+ mod model_selection;
+ mod model_to_header;
+ mod model_to_provider;
++#[cfg(feature = "semantic-http-selector")]
++mod semantic_http_selector;
+ 
+ pub use llmisvc_model_provider_resolver::LlmisvcModelProviderResolverFilter;
+ pub use model_selection::{EFFECTIVE_MODEL, ModelSelectionFilter, SemanticModelSelector};
++#[cfg(feature = "semantic-http-selector")]
++pub use semantic_http_selector::{HttpSemanticSelector, SelectorModelSelectionFilter};
+ pub use model_to_header::ModelToHeaderFilter;
+ pub use model_to_provider::ModelToProviderFilter;
+diff --git a/filters/src/inference/semantic_http_selector.rs b/filters/src/inference/semantic_http_selector.rs
+new file mode 100644
+index 0000000..a676308
+--- /dev/null
++++ b/filters/src/inference/semantic_http_selector.rs
+@@ -0,0 +1,259 @@
++// SPDX-License-Identifier: Apache-2.0
++// Copyright (c) 2026 Praxis Contributors
++
++//! Experimental HTTP-backed [`SemanticModelSelector`].
++//!
++//! This is the *integration* side of `model_selection`: it classifies a prompt by
++//! calling an HTTP classifier and maps the returned label to a published model
++//! name. It ships no classifier and no routing policy of its own.
++//!
++//! It exists to retire the need for a second gateway hop. Without a selector,
++//! `mode: auto_route` returns `503 semantic_unavailable`, so a semantic-routing
++//! deployment has to classify in one pipeline and route in another. With a
++//! selector wired here, `model_selection` writes the chosen model into the body
++//! and the routing header during body pre-read, and a stock `router` routes on
++//! that header in the same chain.
++//!
++//! Everything about the classifier is environment configuration, because this is
++//! a prototype seam rather than a product surface:
++//!
++//! - `PRAXIS_SEMANTIC_SELECTOR_URL` — classifier endpoint. Unset disables the
++//!   selector, and `auto_route` keeps returning `503`.
++//! - `PRAXIS_SEMANTIC_SELECTOR_TIMEOUT` — e.g. `2s`. Defaults to 2 seconds.
++//! - `PRAXIS_SEMANTIC_SELECTOR_MAP` — `LABEL=model,...`, with `else=model` as the
++//!   fallback for an unrecognised label. Defaults to the empty map, which makes
++//!   every answer take the fallback model.
++//! - `PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL` — model used when the classifier
++//!   fails, times out, or answers with an unmapped label.
++//!
++//! Failure is open by design: a classifier outage must not take the gateway down.
++//! The request then takes the default model, and the choice is logged without any
++//! request content.
++
++use std::{sync::Arc, time::Duration};
++
++use async_trait::async_trait;
++use bytes::Bytes;
++use http::{HeaderMap, HeaderValue};
++use praxis_ai_apis::{callout_target::AddressPolicy, subrequest};
++use praxis_core::subrequest::{
++    FrameworkHeaders, SubRequest, SubRequestClient, SubRequestConnector, SubRequestConnectorOptions, SubResponse,
++};
++use praxis_filter::{FilterError, HttpFilterContext, Rejection};
++use serde_json::{Map, Value};
++use tracing::{debug, warn};
++
++use super::SemanticModelSelector;
++
++/// Environment variable holding the classifier endpoint.
++pub const URL_ENV: &str = "PRAXIS_SEMANTIC_SELECTOR_URL";
++/// Environment variable holding the classifier timeout.
++pub const TIMEOUT_ENV: &str = "PRAXIS_SEMANTIC_SELECTOR_TIMEOUT";
++/// Environment variable holding the label-to-model map.
++pub const MAP_ENV: &str = "PRAXIS_SEMANTIC_SELECTOR_MAP";
++/// Environment variable holding the fallback model.
++pub const DEFAULT_MODEL_ENV: &str = "PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL";
++
++/// Ceiling on the classifier response body.
++const MAX_RESPONSE_BYTES: usize = 64 * 1024;
++
++/// Label used inside [`MAP_ENV`] for "any label not listed".
++const FALLBACK_LABEL: &str = "else";
++
++/// Selects a model by asking an HTTP classifier what kind of prompt it is.
++pub struct HttpSemanticSelector {
++    /// Absolute classifier URL.
++    url: String,
++    /// Per-call timeout, so a slow classifier degrades instead of stalling.
++    timeout: Duration,
++    /// Shared sub-request client; the same executor type `http_callout` uses.
++    client: SubRequestClient,
++    /// Ordered label-to-model pairs from [`MAP_ENV`].
++    mapping: Vec<(String, String)>,
++    /// Model used whenever classification produces no usable label.
++    default_model: String,
++}
++
++impl HttpSemanticSelector {
++    /// Build from the environment, or `None` when no classifier URL is set.
++    ///
++    /// A partially configured selector is an operator error, so it is logged and
++    /// treated as absent rather than failing the pipeline build.
++    #[must_use]
++    pub fn from_env() -> Option<Self> {
++        let url = std::env::var(URL_ENV).ok().filter(|value| !value.trim().is_empty())?;
++        let timeout = parse_timeout(std::env::var(TIMEOUT_ENV).ok().as_deref());
++        let default_model = std::env::var(DEFAULT_MODEL_ENV)
++            .ok()
++            .filter(|value| !value.trim().is_empty());
++        let Some(default_model) = default_model else {
++            warn!(
++                env = DEFAULT_MODEL_ENV,
++                "semantic selector disabled: no fallback model configured"
++            );
++            return None;
++        };
++        let mapping = parse_mapping(std::env::var(MAP_ENV).ok().as_deref());
++
++        praxis_tls::provider::install();
++        let connector = SubRequestConnector::with_options(SubRequestConnectorOptions {
++            keepalive_pool_size: 4,
++            max_connections: None,
++            circuit_breaker: None,
++        });
++
++        debug!(
++            url = %url,
++            timeout_ms = timeout.as_millis(),
++            labels = mapping.len(),
++            "semantic selector configured"
++        );
++
++        Some(Self {
++            url,
++            timeout,
++            client: SubRequestClient::with_max_response_bytes(connector, MAX_RESPONSE_BYTES),
++            mapping,
++            default_model,
++        })
++    }
++
++    /// Resolve a classifier label to a model, falling back to the default.
++    fn model_for(&self, label: Option<&str>) -> &str {
++        let Some(label) = label else {
++            return &self.default_model;
++        };
++        self.mapping
++            .iter()
++            .find(|(candidate, _)| candidate.eq_ignore_ascii_case(label))
++            .or_else(|| {
++                self.mapping
++                    .iter()
++                    .find(|(candidate, _)| candidate == FALLBACK_LABEL)
++            })
++            .map_or(self.default_model.as_str(), |(_, model)| model.as_str())
++    }
++
++    /// POST the body to the classifier and read the top label.
++    ///
++    /// Returns `None` for every failure mode: transport error, non-2xx status, or
++    /// a body without a string `label`.
++    async fn classify(&self, body: Vec<u8>) -> Option<String> {
++        let mut headers = HeaderMap::new();
++        headers.insert(
++            http::header::CONTENT_TYPE,
++            HeaderValue::from_static("application/json"),
++        );
++        let request = SubRequest {
++            method: http::Method::POST,
++            uri: http::Uri::default(),
++            headers,
++            body: Bytes::from(body),
++        };
++
++        let mut framework_headers = FrameworkHeaders::new();
++        framework_headers.set_depth(1);
++
++        let response: SubResponse = match self
++            .client
++            .execute_url(
++                &self.url,
++                request,
++                subrequest::address_policy_hook(AddressPolicy::from_allow_private(true)),
++                subrequest::UrlResolutionPolicy::OperatorCached,
++                self.timeout,
++                MAX_RESPONSE_BYTES,
++                Some(&framework_headers),
++            )
++            .await
++        {
++            Ok(response) => response,
++            Err(error) => {
++                warn!(error = %error, "semantic selector call failed");
++                return None;
++            }
++        };
++
++        if !(200..300).contains(&response.status) {
++            warn!(status = response.status, "semantic selector rejected");
++            return None;
++        }
++
++        let parsed: Value = serde_json::from_slice(&response.body).ok()?;
++        parsed.get("label")?.as_str().map(ToOwned::to_owned)
++    }
++}
++
++#[async_trait]
++impl SemanticModelSelector for HttpSemanticSelector {
++    async fn select_model(
++        &self,
++        _ctx: &mut HttpFilterContext<'_>,
++        request: &Map<String, Value>,
++    ) -> Result<String, Rejection> {
++        let body = serde_json::to_vec(&Value::Object(request.clone())).unwrap_or_default();
++        let label = self.classify(body).await;
++        debug!(label = label.as_deref().unwrap_or("<none>"), "semantic selector answered");
++        Ok(self.model_for(label.as_deref()).to_owned())
++    }
++}
++
++/// Parse `LABEL=model,...` into ordered pairs; later entries win.
++fn parse_mapping(raw: Option<&str>) -> Vec<(String, String)> {
++    let mut mapping: Vec<(String, String)> = Vec::new();
++    for entry in raw.unwrap_or_default().split(',') {
++        let Some((label, model)) = entry.split_once('=') else {
++            continue;
++        };
++        let (label, model) = (label.trim(), model.trim());
++        if label.is_empty() || model.is_empty() {
++            continue;
++        }
++        mapping.retain(|(candidate, _)| !candidate.eq_ignore_ascii_case(label));
++        mapping.push((label.to_owned(), model.to_owned()));
++    }
++    mapping
++}
++
++/// Parse `500ms`/`2s`/`5s` into a duration, defaulting to two seconds.
++fn parse_timeout(raw: Option<&str>) -> Duration {
++    const DEFAULT_MS: u64 = 2_000;
++    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
++        return Duration::from_millis(DEFAULT_MS);
++    };
++    let (digits, scale) = if let Some(value) = raw.strip_suffix("ms") {
++        (value, 1)
++    } else if let Some(value) = raw.strip_suffix('s') {
++        (value, 1_000)
++    } else {
++        (raw, 1_000)
++    };
++    digits
++        .trim()
++        .parse::<u64>()
++        .ok()
++        .map(|value| Duration::from_millis(value.saturating_mul(scale)))
++        .filter(|duration| !duration.is_zero())
++        .unwrap_or(Duration::from_millis(DEFAULT_MS))
++}
++
++/// Factory shim with the same shape as every other filter registration.
++///
++/// `register_filters!` expects a `Type::from_config` path. Keeping that shape
++/// means a selector build and a plain build register the filter identically,
++/// and the only difference is whether the factory can find a classifier.
++pub struct SelectorModelSelectionFilter;
++
++impl SelectorModelSelectionFilter {
++    /// Build with the selector when one is configured from the environment.
++    ///
++    /// # Errors
++    /// Returns whatever `ModelSelectionFilter::from_config_with_selector` returns
++    /// for an invalid `model_selection` block.
++    pub fn from_config(config: &serde_yaml::Value) -> Result<Box<dyn praxis_filter::HttpFilter>, FilterError> {
++        match HttpSemanticSelector::from_env() {
++            Some(selector) => super::ModelSelectionFilter::from_config_with_selector(config, Arc::new(selector)),
++            None => super::ModelSelectionFilter::from_config(config),
++        }
++    }
++}
+diff --git a/filters/src/register.rs b/filters/src/register.rs
+index 82ac398..a0e25ca 100644
+--- a/filters/src/register.rs
++++ b/filters/src/register.rs
+@@ -22,11 +22,15 @@ use crate::Sigv4SignFilter;
+ use crate::TokenCeilingFilter;
+ #[cfg(feature = "token-rate-limit-filter")]
+ use crate::TokenRateLimitFilter;
++// With `semantic-http-selector`, `model_selection` is registered through the
++// selector-aware factory instead, so the plain type is unused.
++#[cfg(not(feature = "semantic-http-selector"))]
++use crate::ModelSelectionFilter;
+ use crate::{
+     A2aFilter, AiGuardrailsFilter, CredentialInjectFilter, ExternalMeteringFilter, IdentityHeaderGuardFilter,
+-    InFlightRegistry, IntelligentRouteFilter, LlmisvcModelProviderResolverFilter, McpFilter, ModelSelectionFilter,
+-    ModelToHeaderFilter, ModelToProviderFilter, PromptEnrichFilter, ProviderRouteFilter, StreamUsageInjectFilter,
+-    TimeToFirstTokenFilter, TokenCountFilter, TokenUsageHeadersFilter, TokenUsageMetricsFilter,
++    InFlightRegistry, IntelligentRouteFilter, LlmisvcModelProviderResolverFilter, McpFilter, ModelToHeaderFilter,
++    ModelToProviderFilter, PromptEnrichFilter, ProviderRouteFilter, StreamUsageInjectFilter, TimeToFirstTokenFilter,
++    TokenCountFilter, TokenUsageHeadersFilter, TokenUsageMetricsFilter,
+ };
+ 
+ /// Register all in-tree AI HTTP filters into `registry`.
+@@ -245,6 +249,15 @@ fn register_request_metadata_filters(registry: &mut FilterRegistry) {
+ 
+ /// Register request-model extraction and provider-resolution filters.
+ fn register_inference_filters(registry: &mut FilterRegistry) {
++    // `semantic-http-selector` swaps in a `model_selection` factory that wires the
++    // experimental HTTP classifier seam. Without it, `auto_route` keeps returning
++    // 503 and the filter behaves exactly as upstream.
++    #[cfg(feature = "semantic-http-selector")]
++    praxis_filter::register_filters!(
++        @register registry,
++        http "model_selection" => crate::inference::SelectorModelSelectionFilter::from_config
++    );
++    #[cfg(not(feature = "semantic-http-selector"))]
+     praxis_filter::register_filters!(
+         @register registry,
+         http "model_selection" => ModelSelectionFilter::from_config
+diff --git a/server/Cargo.toml b/server/Cargo.toml
+index ff2bd9d..8bb93b4 100644
+--- a/server/Cargo.toml
++++ b/server/Cargo.toml
+@@ -60,6 +60,9 @@ openai-all = ["openai-agentic-loop", "openai-file-resolve-filter", "openai-conve
+ full = ["standard"]
+ # Experimental: the generic http_callout filter (see praxis-ai-filters).
+ http-callout-filter = ["praxis-ai-filters/http-callout-filter", "experimental"]
++# Experimental: an HTTP-backed SemanticModelSelector for `model_selection`
++# `mode: auto_route` (see praxis-ai-filters).
++semantic-http-selector = ["praxis-ai-filters/semantic-http-selector", "experimental"]
+ # Experimental: the azure_ad (Entra ID) auth filter (see praxis-ai-filters).
+ azure-ad-filter = ["praxis-ai-filters/azure-ad-filter", "experimental"]
+ # Experimental: the gcp_adc (GCP ADC) auth filter (see praxis-ai-filters).

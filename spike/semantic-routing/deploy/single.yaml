@@ -1,0 +1,92 @@
+# The single-stage experiment: classifier shim + one gateway Deployment.
+#
+# Traffic path:
+#   client -> praxis-single -> classify-shim -> llm-d-sc
+#          -> praxis-single (selection + routing) -> one of the two predictors
+#
+# Compare with deploy/spike.yaml, which splits this across praxis (ingress) and
+# praxis-policy (routing). Here one process does both, because `model_selection`
+# can call a SemanticModelSelector during body pre-read and stamp the result for
+# the router that follows it in the same chain.
+#
+# The config ConfigMap is generated from praxis/single.yaml by `make deploy` so
+# the file on disk stays the source of truth.
+apiVersion: v1
+kind: List
+items:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: praxis-single
+      labels:
+        app: praxis-single
+    spec:
+      replicas: 1
+      selector:
+        matchLabels:
+          app: praxis-single
+      template:
+        metadata:
+          labels:
+            app: praxis-single
+        spec:
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: praxis
+              # Upstream main + `semantic-http-selector`. No tag carries the
+              # model_selection filter yet, so this cannot be a published image.
+              image: image-registry.openshift-image-registry.svc:5000/agma-spike/praxis-ai-semantic:main
+              imagePullPolicy: Always
+              args: ["--config", "/etc/praxis/single.yaml"]
+              ports:
+                - name: http
+                  containerPort: 8080
+              env:
+                # The selector reads its classifier wiring from the environment.
+                # Setting the URL is what turns auto_route on; unset, the filter
+                # keeps upstream's 503 semantic_unavailable.
+                - name: PRAXIS_SEMANTIC_SELECTOR_URL
+                  value: http://classify-shim:8081/classify
+                - name: PRAXIS_SEMANTIC_SELECTOR_TIMEOUT
+                  value: 2s
+                - name: PRAXIS_SEMANTIC_SELECTOR_MAP
+                  value: SIMPLE=qwen25-3b-cpu,else=gaudi-qwen3-14b
+                - name: PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL
+                  value: gaudi-qwen3-14b
+              volumeMounts:
+                - name: config
+                  mountPath: /etc/praxis
+                  readOnly: true
+              readinessProbe:
+                tcpSocket:
+                  port: http
+                periodSeconds: 5
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+                limits:
+                  cpu: "2"
+                  memory: 512Mi
+          volumes:
+            - name: config
+              configMap:
+                name: praxis-single-config
+  - apiVersion: v1
+    kind: Service
+    metadata:
+      name: praxis-single
+    spec:
+      selector:
+        app: praxis-single
+      ports:
+        - name: http
+          port: 8080
+          targetPort: http

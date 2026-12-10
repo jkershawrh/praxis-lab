@@ -6,8 +6,10 @@ gateway Service by name. Asserts routing outcomes; exits non-zero on the first
 broken expectation so `make verify` fails loudly.
 
 Cases (default: --case all):
-  all       routing on the real classifier, plus client-header spoofing
-  failopen  classifier scaled to zero; requests must still be served
+  all              routing on the real classifier, plus client-header spoofing
+  failopen         classifier scaled to zero; requests must still be served
+  single           one-hop selection (--gateway praxis-single) on the classifier
+  single-degraded  one-hop selection with the shim down; default model expected
 """
 
 import argparse
@@ -16,7 +18,7 @@ import sys
 import urllib.error
 import urllib.request
 
-GATEWAY = "http://praxis:8080/v1/chat/completions"
+API = "http://praxis:8080/v1/chat/completions"
 CLIENT_MODEL = "approved-model"
 SMALL = "qwen25-3b-cpu"
 LARGE = "gaudi-qwen3-14b"
@@ -29,18 +31,15 @@ REASONING_PROMPT = (
 failures = []
 
 
-def ask(prompt, headers=None, timeout=180):
+def ask(prompt, headers=None, timeout=180, model=CLIENT_MODEL):
     """POST one chat completion; return (status, served model, detail)."""
-    body = json.dumps(
-        {
-            "model": CLIENT_MODEL,
-            "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": 8,
-        }
-    ).encode()
+    payload = {"messages": [{"role": "user", "content": prompt}], "max_tokens": 8}
+    if model is not None:
+        payload["model"] = model
+    body = json.dumps(payload).encode()
     hdrs = {"Content-Type": "application/json"}
     hdrs.update(headers or {})
-    req = urllib.request.Request(GATEWAY, data=body, headers=hdrs)
+    req = urllib.request.Request(API, data=body, headers=hdrs)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             payload = json.load(resp)
@@ -51,10 +50,10 @@ def ask(prompt, headers=None, timeout=180):
         return None, None, f"{type(err).__name__}: {err}"
 
 
-def check(name, prompt, want_model, headers=None):
-    status, model, detail = ask(prompt, headers)
-    ok = status == 200 and model == want_model
-    line = f"{'PASS' if ok else 'FAIL'}  {name}: status={status} model={model!r}"
+def check(name, prompt, want_model, headers=None, model=CLIENT_MODEL):
+    status, served, detail = ask(prompt, headers, model=model)
+    ok = status == 200 and served == want_model
+    line = f"{'PASS' if ok else 'FAIL'}  {name}: status={status} model={served!r}"
     if not ok:
         line += f"  want model={want_model!r}  {detail}"
         failures.append(name)
@@ -62,11 +61,23 @@ def check(name, prompt, want_model, headers=None):
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--case", choices=["all", "failopen"], default="all")
-    args = parser.parse_args()
+    global API
 
-    print(f"gateway={GATEWAY} client_model={CLIENT_MODEL}\n", flush=True)
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--case",
+        choices=["all", "failopen", "single", "single-degraded"],
+        default="all",
+    )
+    parser.add_argument(
+        "--gateway",
+        default="http://praxis:8080",
+        help="gateway base URL; the chat path is appended",
+    )
+    args = parser.parse_args()
+    API = args.gateway.rstrip("/") + "/v1/chat/completions"
+
+    print(f"gateway={API} client_model={CLIENT_MODEL}\n", flush=True)
 
     if args.case == "all":
         # The classifier decides the route.
@@ -81,7 +92,7 @@ def main():
               REASONING_PROMPT, LARGE, {"X-Complexity": "SIMPLE"})
         check("client REASONING does not divert a simple prompt",
               SIMPLE_PROMPT, SMALL, {"X-Complexity": "REASONING"})
-    else:
+    elif args.case == "failopen":
         # Classifier is scaled to zero. The shim answers 200 with no routing
         # header, so the gateway keeps its default (accelerator) route and the
         # request still succeeds. A 5xx here would mean fail-open is broken.
@@ -92,6 +103,33 @@ def main():
         # result nothing re-stamps it.
         check("forged header cannot force a route while the classifier is down",
               SIMPLE_PROMPT, LARGE, {"X-Complexity": "SIMPLE"})
+    elif args.case == "single":
+        # One hop: model_selection calls the classifier during body pre-read,
+        # writes the model into the body and stamps the routing header, and the
+        # router in the same chain routes on it. Same prompts as the two-stage
+        # spike, so the outcomes are directly comparable.
+        check("short factual prompt routes to the small model",
+              SIMPLE_PROMPT, SMALL)
+        check("proof prompt routes to the accelerator model",
+              REASONING_PROMPT, LARGE)
+
+        # Client intent cannot choose the route. In auto mode the supplied
+        # model is not even passed to the selector, and the stamp is overwritten.
+        check("client-supplied routing header is ignored",
+              REASONING_PROMPT, LARGE, {"X-Gateway-Model-Name": SMALL})
+        check("client-supplied model is ignored",
+              REASONING_PROMPT, LARGE, model=SMALL)
+        # Auto mode is allowed to omit the model entirely; the selector supplies
+        # it. This is the property respect_client mode does not have.
+        check("request without a model is still selected and served",
+              SIMPLE_PROMPT, SMALL, model=None)
+    else:
+        # Shim is at zero replicas, so the selector's call fails and it returns
+        # its configured default model. The request must still be served.
+        check("request served on the default model with the classifier down",
+              SIMPLE_PROMPT, LARGE)
+        check("forged routing header cannot pick a route while degraded",
+              SIMPLE_PROMPT, LARGE, {"X-Gateway-Model-Name": SMALL})
 
     print(flush=True)
     if failures:

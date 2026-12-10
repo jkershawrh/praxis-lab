@@ -1,0 +1,67 @@
+# Single-stage experiment: `model_selection` with a wired SemanticModelSelector.
+#
+# This is the forward path from README "Forward path", exercised. The two-stage
+# spike exists because a filter condition only ever reads the *original* client
+# headers, so a classification cannot drive routing in the hop that produced it.
+# A purpose-built selector removes that limit: it runs during request-body
+# pre-read, before ordinary on_request hooks, and it owns both the body model and
+# the routing stamp. So one chain can classify, select, and route.
+#
+# What is left here is stock routing plus one filter:
+#
+#   model_selection   asks the classifier (via SemanticModelSelector) for the
+#                     effective model, writes it into the body and into
+#                     X-Gateway-Model-Name, before the router runs.
+#   router            routes on that header. Two clusters, one per model.
+#   load_balancer     one endpoint per cluster.
+#
+# There is no model rewrite here because selection already writes the name each
+# backend serves. Both backends return 404 for a name they do not serve, so that
+# is the contract, not a nicety.
+#
+# Selection is conditioned on POST /v1/chat/completions because that is the only
+# operation it supports. Everything else bypasses it and keeps client routing
+# headers, which is why the header name here must not be one a route trusts
+# without a chat request behind it.
+
+listeners:
+  - name: gateway
+    address: "0.0.0.0:8080"
+    filter_chains: [gateway]
+
+filter_chains:
+  - name: gateway
+    filters:
+      - filter: model_selection
+        conditions:
+          - when:
+              methods: [POST]
+              path: /v1/chat/completions
+        mode: auto_route
+        header: X-Gateway-Model-Name
+
+      # Longest prefix wins. The header-qualified route takes the small model;
+      # every other request, including one with no stamp at all, takes the
+      # accelerator cluster. A missing header is the degraded path, and it
+      # degrades toward the model that can serve anything.
+      - filter: router
+        routes:
+          - path_prefix: "/v1/chat/completions"
+            headers:
+              x-gateway-model-name: qwen25-3b-cpu
+            cluster: small
+          - path_prefix: "/"
+            cluster: large
+
+      - filter: load_balancer
+        clusters:
+          - name: small
+            endpoints:
+              - "qwen25-3b-cpu-predictor.cost-aware-inference-demo.svc.cluster.local:8080"
+          - name: large
+            endpoints:
+              - "gaudi-qwen3-14b-predictor.cost-aware-inference-demo.svc.cluster.local:8080"
+
+insecure_options:
+  allow_private_endpoints: true
+  allow_private_upstreams: true

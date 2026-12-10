@@ -7,6 +7,12 @@
 #   make undeploy         remove everything this spike created
 #   make validate         validate the policy stage on the STOCK image locally
 #
+# Single-hop experiment (upstream main + a SemanticModelSelector):
+#   make build-semantic   patch upstream main, build it in-cluster
+#   make deploy-single    roll out the one-stage gateway
+#   make verify-single    same prompts, one hop
+#   make verify-single-degraded  same, with the classifier down
+#
 # Namespace and backend names are variables so this can be re-pointed at
 # another lab without editing the manifests.
 
@@ -17,8 +23,16 @@ PRAXIS_TAG     ?= 0.14.0
 SHIM_BUILD     ?= classify-shim
 SHIM_TAG       ?= spike
 STOCK_PRAXIS   ?= ghcr.io/praxis-proxy/ai:0.14.0
+# Upstream `model_selection` is on main and in no tag yet, so the single-hop
+# experiment builds a patched checkout instead of a release.
+PRAXIS_UPSTREAM ?= https://github.com/praxis-proxy/ai.git
+PRAXIS_REF      ?= main
+SEMANTIC_SRC    ?= .work/praxis
+SEMANTIC_TAG    ?= main
 
-.PHONY: build build-praxis build-shim deploy verify verify-failopen undeploy validate test-shim
+.PHONY: build build-praxis build-shim build-semantic deploy deploy-single \
+        verify verify-failopen verify-single verify-single-degraded \
+        undeploy validate test-shim patch-praxis
 
 build: build-shim build-praxis
 
@@ -90,10 +104,47 @@ verify-failopen:
 	$(OC) scale deploy/classify-shim -n $(NAMESPACE) --replicas=1
 	$(OC) rollout status deploy/classify-shim -n $(NAMESPACE) --timeout=180s
 
+# --- single-hop experiment -------------------------------------------------
+
+# Upstream main, plus the selector seam in patch/. A fresh clone each time keeps
+# the patch honest: if it stops applying, this target fails loudly.
+patch-praxis:
+	rm -rf $(SEMANTIC_SRC)
+	git clone --depth 1 --branch $(PRAXIS_REF) $(PRAXIS_UPSTREAM) $(SEMANTIC_SRC)
+	git -C $(SEMANTIC_SRC) apply $(CURDIR)/patch/semantic-http-selector.patch
+
+build-semantic: patch-praxis
+	$(OC) apply -f deploy/builds.yaml -n $(NAMESPACE)
+	@echo "Compiling upstream $(PRAXIS_REF) with semantic-http-selector; expect ~15-25 minutes."
+	$(OC) start-build praxis-ai-semantic -n $(NAMESPACE) --from-dir=$(SEMANTIC_SRC) --follow
+
+deploy-single:
+	$(OC) create configmap praxis-single-config -n $(NAMESPACE) \
+		--from-file=single.yaml=praxis/single.yaml \
+		--dry-run=client -o yaml | $(OC) apply -f - -n $(NAMESPACE)
+	$(OC) apply -f deploy/single.yaml -n $(NAMESPACE)
+	$(OC) apply -f deploy/netpol.yaml
+	# Same reason as the two-stage rollout: ConfigMaps are mounted, so the pod
+	# spec does not change when the config does.
+	$(OC) rollout restart deploy/praxis-single -n $(NAMESPACE)
+	$(OC) rollout status deploy/classify-shim -n $(NAMESPACE) --timeout=180s
+	$(OC) rollout status deploy/praxis-single -n $(NAMESPACE) --timeout=180s
+
+verify-single:
+	$(call run_verify,sed -e 's#"all"#"single"#' -e 's#http://praxis:8080#http://praxis-single:8080#' deploy/verify-pod.yaml)
+
+verify-single-degraded:
+	$(OC) scale deploy/classify-shim -n $(NAMESPACE) --replicas=0
+	$(OC) wait pod -n $(NAMESPACE) -l app=classify-shim --for=delete --timeout=120s || true
+	$(call run_verify,sed -e 's#"all"#"single-degraded"#' -e 's#http://praxis:8080#http://praxis-single:8080#' deploy/verify-pod.yaml)
+	$(OC) scale deploy/classify-shim -n $(NAMESPACE) --replicas=1
+	$(OC) rollout status deploy/classify-shim -n $(NAMESPACE) --timeout=180s
+
 undeploy:
 	-$(OC) delete -f deploy/spike.yaml -n $(NAMESPACE) --ignore-not-found
+	-$(OC) delete -f deploy/single.yaml -n $(NAMESPACE) --ignore-not-found
 	-$(OC) delete -f deploy/netpol.yaml --ignore-not-found
-	-$(OC) delete configmap praxis-ingress-config praxis-policy-config spike-verify -n $(NAMESPACE) --ignore-not-found
+	-$(OC) delete configmap praxis-ingress-config praxis-policy-config praxis-single-config spike-verify -n $(NAMESPACE) --ignore-not-found
 	-$(OC) delete pod spike-verify -n $(NAMESPACE) --ignore-not-found
 	-$(OC) delete -f deploy/builds.yaml -n $(NAMESPACE) --ignore-not-found
 

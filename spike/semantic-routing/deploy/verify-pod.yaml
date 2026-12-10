@@ -17,7 +17,10 @@ spec:
     - name: verify
       image: registry.access.redhat.com/ubi9/python-312:9.6
       command: ["python3", "/opt/verify/verify.py"]
-      args: ["--case", "all"]
+      # The gateway is an argument, not a baked-in constant, so the same pod
+      # spec serves both the two-stage gateway (praxis) and the single-hop one
+      # (praxis-single). The Makefile rewrites it with comma-free sed.
+      args: ["--case", "all", "--gateway", "http://praxis:8080"]
       volumeMounts:
         - name: verify
           mountPath: /opt/verify

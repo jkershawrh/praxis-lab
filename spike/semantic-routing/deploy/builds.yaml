@@ -38,6 +38,33 @@ items:
             - name: PRAXIS_AI_FEATURES
               value: full,http-callout-filter
       triggers: []
+  # Single-stage experiment: upstream `main` (the `model_selection` filter is
+  # not in any tagged release yet) with the `semantic-http-selector` feature,
+  # which wires a SemanticModelSelector in place of the 503 stub. Built from a
+  # patched source tree, so the source is Binary, not Git.
+  - apiVersion: image.openshift.io/v1
+    kind: ImageStream
+    metadata:
+      name: praxis-ai-semantic
+  - apiVersion: build.openshift.io/v1
+    kind: BuildConfig
+    metadata:
+      name: praxis-ai-semantic
+    spec:
+      output:
+        to:
+          kind: ImageStreamTag
+          name: praxis-ai-semantic:main
+      source:
+        type: Binary
+      strategy:
+        type: Docker
+        dockerStrategy:
+          dockerfilePath: Containerfile
+          buildArgs:
+            - name: PRAXIS_AI_FEATURES
+              value: full,semantic-http-selector
+      triggers: []
   - apiVersion: build.openshift.io/v1
     kind: BuildConfig
     metadata:
