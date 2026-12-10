@@ -79,7 +79,7 @@ The repository includes equivalent examples for:
 
 - [Python](clients/python/client.py)
 - [Java](clients/java/src/main/java/com/redhat/praxis/PraxisClient.java)
-- [TypeScript](clients/typescript/src/client.ts)
+- [TypeScript](clients/typescript/client.ts)
 
 Those clients do not contain a model-provider URL or upstream API key. If the platform team changes the approved backend, the client contract remains `PRAXIS_BASE_URL` plus `PRAXIS_MODEL`.
 
