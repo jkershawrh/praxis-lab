@@ -1,0 +1,56 @@
+# Build inputs for the spike. Both images are built inside the cluster; there is
+# no local container toolchain in the loop.
+#
+#   praxis-ai-http-callout  upstream Praxis v0.14.0 built with the experimental
+#                           http-callout-filter feature, which the published
+#                           images do not include.
+#   classify-shim           the gRPC -> HTTP seam from shim/.
+apiVersion: v1
+kind: List
+items:
+  - apiVersion: image.openshift.io/v1
+    kind: ImageStream
+    metadata:
+      name: praxis-ai-http-callout
+  - apiVersion: image.openshift.io/v1
+    kind: ImageStream
+    metadata:
+      name: classify-shim
+  - apiVersion: build.openshift.io/v1
+    kind: BuildConfig
+    metadata:
+      name: praxis-ai-http-callout
+    spec:
+      output:
+        to:
+          kind: ImageStreamTag
+          name: praxis-ai-http-callout:0.14.0
+      source:
+        type: Git
+        git:
+          uri: https://github.com/praxis-proxy/ai.git
+          ref: v0.14.0
+      strategy:
+        type: Docker
+        dockerStrategy:
+          dockerfilePath: Containerfile
+          buildArgs:
+            - name: PRAXIS_AI_FEATURES
+              value: full,http-callout-filter
+      triggers: []
+  - apiVersion: build.openshift.io/v1
+    kind: BuildConfig
+    metadata:
+      name: classify-shim
+    spec:
+      output:
+        to:
+          kind: ImageStreamTag
+          name: classify-shim:spike
+      source:
+        type: Binary
+      strategy:
+        type: Docker
+        dockerStrategy:
+          dockerfilePath: Dockerfile
+      triggers: []

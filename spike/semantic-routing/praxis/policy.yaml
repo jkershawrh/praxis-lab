@@ -1,0 +1,67 @@
+# Policy stage: the gateway's actual routing policy.
+#
+# Every filter here is a stock 0.14.0 filter, so this stage validates and runs
+# on the published image. Two documented mechanisms do the work:
+#
+#   router          routes on the X-Complexity header, which the ingress stage
+#                   stamped. Router matching sees headers as earlier filters
+#                   left them, so this is the supported way to route on a
+#                   promoted fact.
+#   model rewrite   maps the stable client-facing model to the name each
+#                   backend actually serves. Both backends reject a model name
+#                   they do not serve (measured: HTTP 404), so this is required,
+#                   not cosmetic.
+#
+# The client-facing model stays "approved-model" on every request. Only the
+# routing header and the backend model name differ.
+
+listeners:
+  - name: policy
+    address: "0.0.0.0:8080"
+    filter_chains: [policy]
+
+filter_chains:
+  - name: policy
+    filters:
+      # Longest prefix wins, so the header-qualified route is tried first and
+      # the catch-all handles everything else (including a missing header).
+      - filter: router
+        routes:
+          - path_prefix: "/v1/chat/completions"
+            headers:
+              x-complexity: SIMPLE
+            cluster: small
+          - path_prefix: "/"
+            cluster: large
+
+      # The two rewrites are mutually exclusive: SIMPLE goes to the small
+      # model, everything else (MEDIUM, COMPLEX, REASONING, or no signal at
+      # all) goes to the approved accelerator model.
+      - filter: openai_responses_model_rewrite
+        conditions:
+          - when:
+              headers:
+                x-complexity: SIMPLE
+        model_aliases:
+          approved-model: qwen25-3b-cpu
+
+      - filter: openai_responses_model_rewrite
+        conditions:
+          - unless:
+              headers:
+                x-complexity: SIMPLE
+        model_aliases:
+          approved-model: gaudi-qwen3-14b
+
+      - filter: load_balancer
+        clusters:
+          - name: small
+            endpoints:
+              - "qwen25-3b-cpu-predictor.cost-aware-inference-demo.svc.cluster.local:8080"
+          - name: large
+            endpoints:
+              - "gaudi-qwen3-14b-predictor.cost-aware-inference-demo.svc.cluster.local:8080"
+
+insecure_options:
+  allow_private_endpoints: true
+  allow_private_upstreams: true

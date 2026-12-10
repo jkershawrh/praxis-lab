@@ -1,0 +1,204 @@
+# The spike workload: classifier shim, ingress stage, policy stage.
+#
+# Traffic path:
+#   client -> praxis (ingress, custom build) -> classify-shim -> llm-d-sc
+#          -> praxis-policy (STOCK 0.14.0) -> one of the two model predictors
+#
+# The policy stage deliberately runs the published image: nothing about the
+# routing policy needs a fork. Only the ingress stage needs http_callout.
+#
+# The two ConfigMaps are NOT defined here. They are generated from
+# praxis/ingress.yaml and praxis/policy.yaml by `make deploy`, so the files on
+# disk stay the single source of truth and cannot drift from what is deployed.
+apiVersion: v1
+kind: List
+items:
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: classify-shim
+      labels:
+        app: classify-shim
+    spec:
+      replicas: 1
+      selector:
+        matchLabels:
+          app: classify-shim
+      template:
+        metadata:
+          labels:
+            app: classify-shim
+        spec:
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: shim
+              image: image-registry.openshift-image-registry.svc:5000/agma-spike/classify-shim:spike
+              imagePullPolicy: Always
+              ports:
+                - name: http
+                  containerPort: 8081
+              env:
+                - name: LLM_D_SC_TARGET
+                  value: bakeoff-llm-d-sc.cost-aware-inference-demo.svc.cluster.local:50051
+                - name: LLM_D_SC_TIMEOUT
+                  value: "2"
+              readinessProbe:
+                httpGet:
+                  path: /readyz
+                  port: http
+                periodSeconds: 5
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  cpu: 500m
+                  memory: 256Mi
+  - apiVersion: v1
+    kind: Service
+    metadata:
+      name: classify-shim
+    spec:
+      selector:
+        app: classify-shim
+      ports:
+        - name: http
+          port: 8081
+          targetPort: http
+
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: praxis
+      labels:
+        app: praxis
+    spec:
+      replicas: 1
+      selector:
+        matchLabels:
+          app: praxis
+      template:
+        metadata:
+          labels:
+            app: praxis
+        spec:
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: praxis
+              # Our build: v0.14.0 + the http-callout-filter cargo feature.
+              # No published image carries http_callout.
+              image: image-registry.openshift-image-registry.svc:5000/agma-spike/praxis-ai-http-callout:0.14.0
+              imagePullPolicy: Always
+              args: ["--config", "/etc/praxis/ingress.yaml"]
+              ports:
+                - name: http
+                  containerPort: 8080
+              volumeMounts:
+                - name: config
+                  mountPath: /etc/praxis
+                  readOnly: true
+              readinessProbe:
+                tcpSocket:
+                  port: http
+                periodSeconds: 5
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+                limits:
+                  cpu: "2"
+                  memory: 512Mi
+          volumes:
+            - name: config
+              configMap:
+                name: praxis-ingress-config
+  - apiVersion: v1
+    kind: Service
+    metadata:
+      name: praxis
+    spec:
+      selector:
+        app: praxis
+      ports:
+        - name: http
+          port: 8080
+          targetPort: http
+
+  - apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: praxis-policy
+      labels:
+        app: praxis-policy
+    spec:
+      replicas: 1
+      selector:
+        matchLabels:
+          app: praxis-policy
+      template:
+        metadata:
+          labels:
+            app: praxis-policy
+        spec:
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: praxis
+              # The PUBLISHED image, pinned by digest: the policy stage uses
+              # only stock filters, and this proves it.
+              image: ghcr.io/praxis-proxy/ai@sha256:62bdf736829d8f2855c0a84bd1f80680aac379a263838835383cde8a56dfaedb
+              imagePullPolicy: IfNotPresent
+              args: ["--config", "/etc/praxis/policy.yaml"]
+              ports:
+                - name: http
+                  containerPort: 8080
+              volumeMounts:
+                - name: config
+                  mountPath: /etc/praxis
+                  readOnly: true
+              readinessProbe:
+                tcpSocket:
+                  port: http
+                periodSeconds: 5
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+                limits:
+                  cpu: "2"
+                  memory: 512Mi
+          volumes:
+            - name: config
+              configMap:
+                name: praxis-policy-config
+  - apiVersion: v1
+    kind: Service
+    metadata:
+      name: praxis-policy
+    spec:
+      selector:
+        app: praxis-policy
+      ports:
+        - name: http
+          port: 8080
+          targetPort: http

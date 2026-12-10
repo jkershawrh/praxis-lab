@@ -1,0 +1,33 @@
+# llm-d-sc is deliberately network-isolated by `bakeoff-llm-d-sc-private` in
+# cost-aware-inference-demo: that policy admits only pods labelled
+# `app: proof-api` in its own namespace. Nothing in the spike namespace can
+# reach the classifier without an explicit grant.
+#
+# NetworkPolicies are additive, so this does not relax the existing guardrail.
+# It adds one narrow path: the classify-shim in agma-spike, on the classifier's
+# gRPC port, and nothing else.
+#
+# This is a deployment cost of semantic routing worth calling out: reading a
+# private classifier from another namespace requires a deliberate policy change
+# by whoever owns that namespace.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-classify-shim
+  namespace: cost-aware-inference-demo
+spec:
+  podSelector:
+    matchLabels:
+      app: bakeoff-llm-d-sc
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agma-spike
+          podSelector:
+            matchLabels:
+              app: classify-shim
+      ports:
+        - port: 50051
+          protocol: TCP

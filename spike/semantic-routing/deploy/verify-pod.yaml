@@ -1,0 +1,39 @@
+# One-shot verification pod. The Makefile creates the `spike-verify` ConfigMap
+# from deploy/verify.py and deletes this pod before every run, so the checks
+# always execute fresh.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: spike-verify
+  labels:
+    app: spike-verify
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: verify
+      image: registry.access.redhat.com/ubi9/python-312:9.6
+      command: ["python3", "/opt/verify/verify.py"]
+      args: ["--case", "all"]
+      volumeMounts:
+        - name: verify
+          mountPath: /opt/verify
+          readOnly: true
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests:
+          cpu: 50m
+          memory: 128Mi
+        limits:
+          cpu: 500m
+          memory: 256Mi
+  volumes:
+    - name: verify
+      configMap:
+        name: spike-verify

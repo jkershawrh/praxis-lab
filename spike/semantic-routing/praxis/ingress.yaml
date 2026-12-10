@@ -1,0 +1,80 @@
+# Ingress stage: ask the classifier, stamp its answer for the next hop.
+#
+# Why this is a separate stage from policy: a filter condition only ever reads
+# the original client headers, so a classification result cannot drive model
+# selection in the same pass that produced it. This stage's only job is to turn
+# a body-level fact into an egress header. The policy stage reads that header as
+# an ordinary request header and does the routing. See README.md, "Why two
+# stages".
+#
+# Why the header is stamped from a branch result instead of http_callout's
+# `inject_headers`: pending header mutations are applied in the order
+# generic-removes, callout-sets, then the `headers` filter's ordered log. A
+# strip of `x-complexity` therefore runs *after* an injected value and erases
+# it. Branch `headers` mutations are appended to that ordered log after the
+# strip, so they survive. This is also what makes the strip trustworthy: on any
+# callout failure no branch fires, the header stays stripped, and the policy
+# stage falls back to its default route instead of trusting the client.
+
+listeners:
+  - name: ingress
+    address: "0.0.0.0:8080"
+    filter_chains: [ingress]
+
+filter_chains:
+  - name: ingress
+    filters:
+      # The routing signal must come from the classifier, never from the client.
+      - filter: headers
+        request_remove: ["x-complexity"]
+
+      # llm-d-sc is gRPC; http_callout is HTTP. classify-shim translates and
+      # returns the top label as JSON, extracted here as result key `complexity`.
+      - filter: http_callout
+        target:
+          url: "http://classify-shim:8081/classify"
+          allow_private_addresses: true
+          timeout: "2s"
+        request:
+          phase: request_body
+          max_body_bytes: 1048576
+        response:
+          extract:
+            - json_path: "$.label"
+              result_key: complexity
+        # Transport failures (DNS, connect, timeout) continue without a result,
+        # so no branch fires and the request takes the default route.
+        on_failure: open
+        branch_chains:
+          # Only the small-model case needs an explicit stamp. Every other
+          # label, and every degraded answer, leaves the header absent, which
+          # the policy stage reads as "use the default route".
+          - name: stamp-simple
+            on_result:
+              filter: http_callout
+              key: complexity
+              result: SIMPLE
+            rejoin: next
+            chains:
+              - name: stamp
+                filters:
+                  - filter: headers
+                    request_set:
+                      - name: x-complexity
+                        value: SIMPLE
+
+      # Forward to the policy stage. Nothing is chosen on the basis of the
+      # label here; the header travels with the request.
+      - filter: router
+        routes:
+          - path_prefix: "/"
+            cluster: policy
+      - filter: load_balancer
+        clusters:
+          - name: policy
+            endpoints:
+              - "praxis-policy:8080"
+
+insecure_options:
+  allow_private_endpoints: true
+  allow_private_upstreams: true

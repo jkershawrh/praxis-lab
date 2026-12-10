@@ -215,6 +215,13 @@ Track 3 includes a [contract-ready PPE → OCSF → immutable-ledger preview](do
 
 The staged scope is documented in [DESIGN.md](DESIGN.md) and the [capability matrix](docs/capability-matrix.md).
 
+One capability is deliberately outside the tracks. Content-based (semantic)
+routing driven by a classifier is proven end to end in
+[`spike/semantic-routing/`](spike/semantic-routing/README.md) and recorded in
+[ADR 0008](docs/decisions/0008-semantic-routing-two-stage.md). It stays lab-only
+because it needs a custom Praxis build and a cross-namespace NetworkPolicy grant;
+the tracks keep the published-image boundary.
+
 ## Production considerations
 
 Before production use, a customer architecture should explicitly address:
