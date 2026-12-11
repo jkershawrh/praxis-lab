@@ -1,0 +1,104 @@
+# The semantic classifier (llm-d-sc) that the routing layer calls.
+#
+# It is not a model server and it is not optional: agma-spike/classify-shim
+# speaks gRPC to it, and the shim is what Praxis calls to pick a backend. Both
+# halves of this pod came out of cost-aware-inference-demo's ImageStreams and
+# were mirrored into this namespace by digest, because neither exists in a
+# public registry:
+#
+#   binary   ai-models/bakeoff-llm-d-sc@sha256:a786997b7a9bec92a6a1f42a437afd4acf0c512384568b713f439a6e5db53314
+#   weights  ai-models/bakeoff-sc-model@sha256:f622b4713e1be9340e20659a051fa1fe887334bc769d6dfc159376d3d504e169
+#
+# The weights arrive as an OCI image with a /models directory and are copied
+# into a small emptyDir by an init container, exactly as before. Measured
+# behaviour of the original: READY after loading a resident Candle classifier,
+# ~20 ms per forward pass, ~350 us median total per request.
+apiVersion: v1
+kind: Service
+metadata:
+  name: bakeoff-llm-d-sc
+  namespace: ai-models
+spec:
+  selector:
+    app: bakeoff-llm-d-sc
+  ports:
+    - name: grpc
+      port: 50051
+      targetPort: 50051
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bakeoff-llm-d-sc
+  namespace: ai-models
+  labels:
+    app: bakeoff-llm-d-sc
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: bakeoff-llm-d-sc
+  template:
+    metadata:
+      labels:
+        app: bakeoff-llm-d-sc
+    spec:
+      automountServiceAccountToken: false
+      initContainers:
+        - name: modelcar
+          image: image-registry.openshift-image-registry.svc:5000/ai-models/bakeoff-sc-model@sha256:f622b4713e1be9340e20659a051fa1fe887334bc769d6dfc159376d3d504e169
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -c
+            - cp -R /models/. /shared/
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: models
+              mountPath: /shared
+      containers:
+        - name: classifier
+          image: image-registry.openshift-image-registry.svc:5000/ai-models/bakeoff-llm-d-sc@sha256:a786997b7a9bec92a6a1f42a437afd4acf0c512384568b713f439a6e5db53314
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: LLM_D_SC_MODEL_DIR
+              value: /models
+            - name: LLM_D_SC_CLASSIFIER
+              value: complexity
+            - name: LLM_D_SC_CACHE
+              value: exact
+            - name: LLM_D_SC_LISTEN
+              value: 0.0.0.0:50051
+            - name: RAYON_NUM_THREADS
+              value: "4"
+          ports:
+            - name: grpc
+              containerPort: 50051
+              protocol: TCP
+          resources:
+            requests:
+              cpu: "1"
+              memory: 1Gi
+            limits:
+              cpu: "4"
+              memory: 4Gi
+          volumeMounts:
+            - name: models
+              mountPath: /models
+      volumes:
+        - name: models
+          emptyDir:
+            sizeLimit: 256Mi

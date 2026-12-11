@@ -1,0 +1,64 @@
+== identity ==
+uid=0(root) gid=0(root) groups=0(root)
+== writability test ==
+write ok
+== du before (top-level, apparent bytes) ==
+41824541909	/dst
+12271919835	/dst/.cache
+11343	/dst/LICENSE
+16670	/dst/README.md
+4202	/dst/chat_template_nothink.jinja
+728	/dst/config.json
+239	/dst/generation_config.json
+1671853	/dst/merges.txt
+3841788544	/dst/model-00001-of-00008.safetensors
+3963750816	/dst/model-00002-of-00008.safetensors
+3963750880	/dst/model-00003-of-00008.safetensors
+3963750880	/dst/model-00004-of-00008.safetensors
+3963750880	/dst/model-00005-of-00008.safetensors
+3963750880	/dst/model-00006-of-00008.safetensors
+3963750880	/dst/model-00007-of-00008.safetensors
+1912371880	/dst/model-00008-of-00008.safetensors
+36514	/dst/model.safetensors.index.json
+11422654	/dst/tokenizer.json
+9732	/dst/tokenizer_config.json
+2776833	/dst/vocab.json
+1570	/dst/.gitattributes
+== df before ==
+Filesystem                                                                                 Size  Used Avail Use% Mounted on
+192.168.1.199:/mnt/nfs/ai-models-qwen3-14b-model-pvc-167b537c-8c03-4119-ae3f-298a68e3afe8  7.0T  2.6T  4.4T  38% /dst
+192.168.1.199:/mnt/nfs/ai-models-qwen3-14b-model-pvc-167b537c-8c03-4119-ae3f-298a68e3afe8 7679370067968 2848961069056 4830408998912  38% /dst
+== removing /dst/.cache ==
+rc=0
+== du after ==
+29552622074	/dst
+== df after ==
+Filesystem                                                                                 Size  Used Avail Use% Mounted on
+192.168.1.199:/mnt/nfs/ai-models-qwen3-14b-model-pvc-167b537c-8c03-4119-ae3f-298a68e3afe8  7.0T  2.6T  4.5T  37% /dst
+192.168.1.199:/mnt/nfs/ai-models-qwen3-14b-model-pvc-167b537c-8c03-4119-ae3f-298a68e3afe8 7679370067968 2836669661184 4842700406784  37% /dst
+== final listing ==
+total 28860020
+drwxrwxrwx. 2 1000740000 root       4096 Dec 11 15:58 .
+dr-xr-xr-x. 1 root       root         39 Dec 11 15:58 ..
+-rw-r--r--. 1 1001430000 root       1570 Dec 10 15:10 .gitattributes
+-rw-r--r--. 1 1001430000 root      11343 Dec 10 15:10 LICENSE
+-rw-r--r--. 1 1001430000 root      16670 Dec 10 15:10 README.md
+-rw-r--r--. 1 1001430000 root       4202 Dec 10 16:20 chat_template_nothink.jinja
+-rw-r--r--. 1 1001430000 root        728 Dec 10 15:10 config.json
+-rw-r--r--. 1 1001430000 root        239 Dec 10 15:10 generation_config.json
+-rw-r--r--. 1 1001430000 root    1671853 Dec 10 15:10 merges.txt
+-rw-r--r--. 1 1001430000 root 3841788544 Dec 10 15:29 model-00001-of-00008.safetensors
+-rw-r--r--. 1 1001430000 root 3963750816 Dec 10 15:31 model-00002-of-00008.safetensors
+-rw-r--r--. 1 1001430000 root 3963750880 Dec 10 15:28 model-00003-of-00008.safetensors
+-rw-r--r--. 1 1001430000 root 3963750880 Dec 10 15:30 model-00004-of-00008.safetensors
+-rw-r--r--. 1 1001430000 root 3963750880 Dec 10 15:42 model-00005-of-00008.safetensors
+-rw-r--r--. 1 1001430000 root 3963750880 Dec 10 15:41 model-00006-of-00008.safetensors
+-rw-r--r--. 1 1001430000 root 3963750880 Dec 10 15:38 model-00007-of-00008.safetensors
+-rw-r--r--. 1 1001430000 root 1912371880 Dec 10 15:34 model-00008-of-00008.safetensors
+-rw-r--r--. 1 1001430000 root      36514 Dec 10 15:35 model.safetensors.index.json
+-rw-r--r--. 1 1001430000 root   11422654 Dec 10 15:35 tokenizer.json
+-rw-r--r--. 1 1001430000 root       9732 Dec 10 15:35 tokenizer_config.json
+-rw-r--r--. 1 1001430000 root    2776833 Dec 10 15:35 vocab.json
+== leftover check ==
+cache_gone
+== DONE ==

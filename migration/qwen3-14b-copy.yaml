@@ -1,0 +1,77 @@
+# Fresh copy of the qwen3-14b weights inside ai-models.
+#
+# The provisioner runs with archiveOnDelete: true and renames the directory when
+# a PVC is deleted, so pointing a new PVC at the old path would break the moment
+# cost-aware-inference-demo goes away. This PVC owns a real second copy.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qwen3-14b-model
+  namespace: ai-models
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: nfs-storage
+  resources:
+    requests:
+      storage: 45Gi
+---
+# One-shot copy: source mounted read-only, target read-write.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: copy-qwen3-14b
+  namespace: ai-models
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app: copy-qwen3-14b
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: copy
+          image: registry.access.redhat.com/ubi9/ubi:latest
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -euo pipefail
+              echo "== identity =="; id
+              echo "== source =="; du -sb /src
+              echo "== target before =="; df -h /dst; ls -ln /dst
+              echo "== copying =="
+              time cp -a /src/. /dst/
+              echo "== relaxed read perms =="
+              chmod -R a+rX /dst
+              echo "== size after =="; du -sb /dst
+              echo "== checksums (source vs target) =="
+              for f in model.safetensors.index.json model-00001-of-00008.safetensors model-00008-of-00008.safetensors; do
+                a=$(sha256sum "/src/$f" | cut -d' ' -f1)
+                b=$(sha256sum "/dst/$f" | cut -d' ' -f1)
+                if [ "$a" = "$b" ]; then echo "OK   $f $a"; else echo "FAIL $f src=$a dst=$b"; exit 1; fi
+              done
+              echo "== file count =="; find /src -type f | wc -l; find /dst -type f | wc -l
+              echo "COPY-COMPLETE"
+          resources:
+            requests:
+              cpu: "2"
+              memory: 2Gi
+            limits:
+              memory: 4Gi
+          volumeMounts:
+            - name: src
+              mountPath: /src
+              readOnly: true
+            - name: dst
+              mountPath: /dst
+      volumes:
+        - name: src
+          persistentVolumeClaim:
+            claimName: qwen3-14b-source
+            readOnly: true
+        - name: dst
+          persistentVolumeClaim:
+            claimName: qwen3-14b-model

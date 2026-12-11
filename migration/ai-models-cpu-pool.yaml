@@ -1,0 +1,117 @@
+# CPU model pool.
+#
+# Two generative models, both small enough for CPU, deliberately different in
+# provenance so the trade-off is visible:
+#
+#   qwen25-3b-cpu     hf://   weights are fetched from Hugging Face on cold start
+#   granite-31-8b-cpu oci://  weights are an OCI modelcar, no network needed
+#
+# Three things here were learned by measuring, not by copying the retiring
+# namespace:
+#
+# 1. vLLM's CPU backend reserves `--gpu-memory-utilization` (default 0.92) of
+#    the container *memory limit* as KV cache. With a 16 Gi limit it demanded
+#    14.72 GiB and refused to start, so the fraction is set explicitly.
+# 2. The CPU backend uses a multiprocessing worker and needs a real /dev/shm;
+#    the default 64 MiB makes the worker die during init.
+# 3. The old qwen25-3b-cpu asked for 32 cores and used 7-9 millicores at idle,
+#    plateauing at ~21 cores on a long request.
+#
+# So the request and the limit are doing two different jobs, and the canary
+# measured both:
+#
+#   requests  what the scheduler must reserve. Actual use is 9 millicores idle
+#             and bursty under load, so 8 cores is generous, not tight.
+#   limits    the throughput dial. vLLM's CPU backend sizes its thread pool
+#             from the limit. At a 4-core limit the canary pinned at 4002m and
+#             a 300-token generation did not finish within 300 s.
+#
+# Hence: small request, high limit. That reserves a third of the old footprint
+# while keeping the burst headroom that makes the model usable.
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: qwen25-3b-cpu
+  namespace: ai-models
+  labels:
+    opendatahub.io/dashboard: "true"
+    opendatahub.io/model-type: generative
+  annotations:
+    openshift.io/display-name: Qwen2.5-3B-Instruct (CPU)
+    serving.kserve.io/deploymentMode: Standard
+spec:
+  predictor:
+    automountServiceAccountToken: false
+    minReplicas: 1
+    maxReplicas: 1
+    model:
+      modelFormat:
+        name: vLLM
+      runtime: vllm-cpu-runtime
+      storageUri: hf://Qwen/Qwen2.5-3B-Instruct
+      args:
+        - --dtype=bfloat16
+        - --enforce-eager
+        - --enable-prefix-caching
+        - --max-model-len=4096
+        - --max-num-seqs=16
+        - --gpu-memory-utilization=0.60
+      resources:
+        requests:
+          cpu: "8"
+          memory: 24Gi
+        limits:
+          cpu: "32"
+          memory: 32Gi
+      volumeMounts:
+        - name: shm
+          mountPath: /dev/shm
+    volumes:
+      - name: shm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 8Gi
+---
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: granite-31-8b-cpu
+  namespace: ai-models
+  labels:
+    opendatahub.io/dashboard: "true"
+    opendatahub.io/model-type: generative
+  annotations:
+    openshift.io/display-name: Granite 3.1 8B (CPU)
+    serving.kserve.io/deploymentMode: Standard
+spec:
+  predictor:
+    automountServiceAccountToken: false
+    minReplicas: 1
+    maxReplicas: 1
+    model:
+      modelFormat:
+        name: vLLM
+      runtime: vllm-cpu-runtime
+      storageUri: oci://registry.redhat.io/rhelai1/modelcar-granite-3-1-8b-lab-v2:1.5-1747378709
+      args:
+        - --dtype=bfloat16
+        - --enforce-eager
+        - --enable-prefix-caching
+        - --max-model-len=8192
+        - --max-num-seqs=8
+        - --gpu-memory-utilization=0.60
+      resources:
+        requests:
+          cpu: "8"
+          memory: 44Gi
+        limits:
+          cpu: "32"
+          memory: 52Gi
+      volumeMounts:
+        - name: shm
+          mountPath: /dev/shm
+    volumes:
+      - name: shm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 8Gi

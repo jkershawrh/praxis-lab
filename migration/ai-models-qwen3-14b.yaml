@@ -1,0 +1,53 @@
+# The one model whose weights are not reproducible from a public registry:
+# Qwen3-14B, served from the PVC copy made inside this namespace.
+#
+# Args mirror the version that ran in cost-aware-inference-demo
+# (--dtype=bfloat16 --max-model-len=16384 --max-num-seqs=16 plus the model's own
+# no-think chat template, which is part of the copied weight directory).
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: qwen3-14b
+  namespace: ai-models
+  labels:
+    opendatahub.io/dashboard: "true"
+  annotations:
+    openshift.io/display-name: Qwen3-14B
+    serving.kserve.io/deploymentMode: Standard
+spec:
+  predictor:
+    automountServiceAccountToken: false
+    minReplicas: 1
+    maxReplicas: 1
+    model:
+      modelFormat:
+        name: vLLM
+      runtime: vllm-gaudi-runtime
+      storageUri: pvc://qwen3-14b-model
+      args:
+        - --dtype=bfloat16
+        - --max-model-len=16384
+        - --max-num-seqs=16
+        - --chat-template
+        - /mnt/models/chat_template_nothink.jinja
+      resources:
+        requests:
+          cpu: "2"
+          memory: 32Gi
+          habana.ai/gaudi: "1"
+        limits:
+          cpu: "16"
+          memory: 64Gi
+          habana.ai/gaudi: "1"
+      volumeMounts:
+        - name: shm
+          mountPath: /dev/shm
+        - name: habana-logs
+          mountPath: /var/log/habana_logs
+    volumes:
+      - name: shm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 8Gi
+      - name: habana-logs
+        emptyDir: {}

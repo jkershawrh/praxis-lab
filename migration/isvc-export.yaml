@@ -1,0 +1,401 @@
+apiVersion: v1
+items:
+- apiVersion: serving.kserve.io/v1beta1
+  kind: InferenceService
+  metadata:
+    annotations:
+      kubectl.kubernetes.io/last-applied-configuration: |
+        {"apiVersion":"serving.kserve.io/v1beta1","kind":"InferenceService","metadata":{"annotations":{"opendatahub.io/hardware-profile-name":"intel-gaudi","opendatahub.io/hardware-profile-namespace":"redhat-ods-applications","opendatahub.io/model-type":"generative","openshift.io/display-name":"Gaudi Granite 3.1 8B LAB","security.opendatahub.io/enable-auth":"false","serving.kserve.io/deploymentMode":"Standard"},"name":"gaudi-granite-31-8b","namespace":"cost-aware-inference-demo"},"spec":{"predictor":{"maxReplicas":1,"minReplicas":1,"model":{"args":["--dtype=bfloat16","--max-model-len=4096","--max-num-seqs=16"],"modelFormat":{"name":"vLLM"},"resources":{"limits":{"cpu":"16","habana.ai/gaudi":"1","memory":"64Gi"},"requests":{"cpu":"8","habana.ai/gaudi":"1","memory":"32Gi"}},"runtime":"vllm-gaudi-runtime","storageUri":"oci://registry.redhat.io/rhelai1/modelcar-granite-3-1-8b-lab-v2:1.5-1747378709","volumeMounts":[{"mountPath":"/dev/shm","name":"shm"},{"mountPath":"/var/log/habana_logs","name":"habana-logs"}]},"volumes":[{"emptyDir":{"medium":"Memory","sizeLimit":"8Gi"},"name":"shm"},{"emptyDir":{},"name":"habana-logs"}]}}}
+      modelFormat: vLLM
+      opendatahub.io/hardware-profile-name: intel-gaudi
+      opendatahub.io/hardware-profile-namespace: redhat-ods-applications
+      opendatahub.io/model-type: generative
+      openshift.io/display-name: Gaudi Granite 3.1 8B LAB
+      security.opendatahub.io/enable-auth: "false"
+      serving.kserve.io/deploymentMode: Standard
+    creationTimestamp: "2026-09-30T14:45:39Z"
+    finalizers:
+    - inferenceservice.finalizers
+    - odh.inferenceservice.finalizers
+    generation: 1
+    name: gaudi-granite-31-8b
+    namespace: cost-aware-inference-demo
+    resourceVersion: "1338856140"
+    uid: c5ea5ffa-4979-4969-85c6-e6ab057cc9c9
+  spec:
+    predictor:
+      automountServiceAccountToken: false
+      maxReplicas: 1
+      minReplicas: 1
+      model:
+        args:
+        - --dtype=bfloat16
+        - --max-model-len=4096
+        - --max-num-seqs=16
+        modelFormat:
+          name: vLLM
+        name: ""
+        protocolVersion: v2
+        resources:
+          limits:
+            cpu: "16"
+            habana.ai/gaudi: "1"
+            memory: 64Gi
+          requests:
+            cpu: "8"
+            habana.ai/gaudi: "1"
+            memory: 32Gi
+        runtime: vllm-gaudi-runtime
+        storageUri: oci://registry.redhat.io/rhelai1/modelcar-granite-3-1-8b-lab-v2:1.5-1747378709
+        volumeMounts:
+        - mountPath: /dev/shm
+          name: shm
+        - mountPath: /var/log/habana_logs
+          name: habana-logs
+      volumes:
+      - emptyDir:
+          medium: Memory
+          sizeLimit: 8Gi
+        name: shm
+      - emptyDir: {}
+        name: habana-logs
+  status:
+    address:
+      url: http://gaudi-granite-31-8b-predictor.cost-aware-inference-demo.svc.cluster.local:8080
+    components:
+      predictor:
+        url: http://gaudi-granite-31-8b-predictor-cost-aware-inference-demo.example.com
+    conditions:
+    - lastTransitionTime: "2026-09-30T14:45:40Z"
+      status: "True"
+      type: IngressReady
+    - lastTransitionTime: "2026-10-22T14:47:47Z"
+      message: Preserving existing auth proxy container to avoid pod restart
+      reason: AuthProxyPreserved
+      severity: Info
+      status: "False"
+      type: LatestDeploymentReady
+    - lastTransitionTime: "2026-12-09T14:31:37Z"
+      message: ReplicaSet "gaudi-granite-31-8b-predictor-7c947fb775" has successfully
+        progressed.
+      reason: NewReplicaSetAvailable
+      status: "True"
+      type: PredictorReady
+    - lastTransitionTime: "2026-12-09T14:31:37Z"
+      status: "True"
+      type: Ready
+    - lastTransitionTime: "2026-09-30T14:45:40Z"
+      severity: Info
+      status: "False"
+      type: Stopped
+    deploymentMode: Standard
+    modelStatus:
+      copies:
+        failedCopies: 0
+        totalCopies: 1
+      states:
+        activeModelState: Loaded
+        targetModelState: Loaded
+      transitionStatus: UpToDate
+    observedGeneration: 1
+    servingRuntimeName: vllm-gaudi-runtime
+    url: http://gaudi-granite-31-8b-predictor.cost-aware-inference-demo.svc.cluster.local
+- apiVersion: serving.kserve.io/v1beta1
+  kind: InferenceService
+  metadata:
+    annotations:
+      kubectl.kubernetes.io/last-applied-configuration: |
+        {"apiVersion":"serving.kserve.io/v1beta1","kind":"InferenceService","metadata":{"annotations":{"opendatahub.io/hardware-profile-name":"intel-gaudi","opendatahub.io/hardware-profile-namespace":"redhat-ods-applications","opendatahub.io/model-type":"generative","openshift.io/display-name":"Gaudi Llama 3.1 8B","security.opendatahub.io/enable-auth":"false","serving.kserve.io/deploymentMode":"Standard"},"name":"gaudi-llama-31-8b","namespace":"cost-aware-inference-demo"},"spec":{"predictor":{"maxReplicas":1,"minReplicas":1,"model":{"args":["--dtype=bfloat16","--max-model-len=4096","--max-num-seqs=16"],"modelFormat":{"name":"vLLM"},"resources":{"limits":{"cpu":"16","habana.ai/gaudi":"1","memory":"64Gi"},"requests":{"cpu":"8","habana.ai/gaudi":"1","memory":"32Gi"}},"runtime":"vllm-gaudi-runtime","storageUri":"oci://registry.redhat.io/rhelai1/modelcar-llama-3-1-8b-instruct:1.5","volumeMounts":[{"mountPath":"/dev/shm","name":"shm"},{"mountPath":"/var/log/habana_logs","name":"habana-logs"}]},"volumes":[{"emptyDir":{"medium":"Memory","sizeLimit":"8Gi"},"name":"shm"},{"emptyDir":{},"name":"habana-logs"}]}}}
+      modelFormat: vLLM
+      opendatahub.io/hardware-profile-name: intel-gaudi
+      opendatahub.io/hardware-profile-namespace: redhat-ods-applications
+      opendatahub.io/model-type: generative
+      openshift.io/display-name: Gaudi Llama 3.1 8B
+      security.opendatahub.io/enable-auth: "false"
+      serving.kserve.io/deploymentMode: Standard
+    creationTimestamp: "2026-09-30T13:43:31Z"
+    finalizers:
+    - inferenceservice.finalizers
+    - odh.inferenceservice.finalizers
+    generation: 8
+    name: gaudi-llama-31-8b
+    namespace: cost-aware-inference-demo
+    resourceVersion: "1346350379"
+    uid: 016b93d4-c5ea-46fe-9927-80c08dd0b389
+  spec:
+    predictor:
+      automountServiceAccountToken: false
+      maxReplicas: 1
+      minReplicas: 1
+      model:
+        args:
+        - --dtype=bfloat16
+        - --max-model-len=16384
+        - --max-num-seqs=16
+        modelFormat:
+          name: vLLM
+        name: ""
+        protocolVersion: v2
+        resources:
+          limits:
+            cpu: "16"
+            habana.ai/gaudi: "1"
+            memory: 64Gi
+          requests:
+            cpu: "2"
+            habana.ai/gaudi: "1"
+            memory: 32Gi
+        runtime: vllm-gaudi-runtime
+        storageUri: oci://registry.redhat.io/rhelai1/modelcar-llama-3-1-8b-instruct:1.5
+        volumeMounts:
+        - mountPath: /dev/shm
+          name: shm
+        - mountPath: /var/log/habana_logs
+          name: habana-logs
+      volumes:
+      - emptyDir:
+          medium: Memory
+          sizeLimit: 8Gi
+        name: shm
+      - emptyDir: {}
+        name: habana-logs
+  status:
+    address:
+      url: http://gaudi-llama-31-8b-predictor.cost-aware-inference-demo.svc.cluster.local:8080
+    components:
+      predictor:
+        url: http://gaudi-llama-31-8b-predictor-cost-aware-inference-demo.example.com
+    conditions:
+    - lastTransitionTime: "2026-09-30T13:43:31Z"
+      status: "True"
+      type: IngressReady
+    - lastTransitionTime: "2026-10-22T14:47:47Z"
+      message: Preserving existing auth proxy container to avoid pod restart
+      reason: AuthProxyPreserved
+      severity: Info
+      status: "False"
+      type: LatestDeploymentReady
+    - lastTransitionTime: "2026-12-10T04:35:27Z"
+      message: ReplicaSet "gaudi-llama-31-8b-predictor-696ddd84bc" has successfully
+        progressed.
+      reason: NewReplicaSetAvailable
+      status: "True"
+      type: PredictorReady
+    - lastTransitionTime: "2026-12-10T04:35:27Z"
+      status: "True"
+      type: Ready
+    - lastTransitionTime: "2026-09-30T13:43:31Z"
+      severity: Info
+      status: "False"
+      type: Stopped
+    deploymentMode: Standard
+    modelStatus:
+      copies:
+        failedCopies: 0
+        totalCopies: 1
+      lastFailureInfo:
+        exitCode: 134
+        reason: ModelLoadFailed
+      states:
+        activeModelState: Loaded
+        targetModelState: Loaded
+      transitionStatus: UpToDate
+    observedGeneration: 10
+    servingRuntimeName: vllm-gaudi-runtime
+    url: http://gaudi-llama-31-8b-predictor.cost-aware-inference-demo.svc.cluster.local
+- apiVersion: serving.kserve.io/v1beta1
+  kind: InferenceService
+  metadata:
+    annotations:
+      kubectl.kubernetes.io/last-applied-configuration: |
+        {"apiVersion":"serving.kserve.io/v1beta1","kind":"InferenceService","metadata":{"annotations":{"openshift.io/display-name":"Gaudi Qwen3 14B","serving.kserve.io/deploymentMode":"Standard"},"labels":{"opendatahub.io/model-type":"generative"},"name":"gaudi-qwen3-14b","namespace":"cost-aware-inference-demo"},"spec":{"predictor":{"automountServiceAccountToken":false,"maxReplicas":1,"minReplicas":1,"model":{"args":["--dtype=bfloat16","--max-model-len=16384","--max-num-seqs=16"],"modelFormat":{"name":"vLLM"},"name":"","protocolVersion":"v2","resources":{"limits":{"cpu":"16","habana.ai/gaudi":"1","memory":"64Gi"},"requests":{"cpu":"2","habana.ai/gaudi":"1","memory":"32Gi"}},"runtime":"vllm-gaudi-runtime","storageUri":"pvc://qwen3-14b-model","volumeMounts":[{"mountPath":"/dev/shm","name":"shm"},{"mountPath":"/var/log/habana_logs","name":"habana-logs"}]},"volumes":[{"emptyDir":{"medium":"Memory","sizeLimit":"8Gi"},"name":"shm"},{"emptyDir":{},"name":"habana-logs"}]}}}
+      modelFormat: vLLM
+      openshift.io/display-name: Gaudi Qwen3 14B
+      serving.kserve.io/deploymentMode: Standard
+    creationTimestamp: "2026-12-10T15:43:10Z"
+    finalizers:
+    - inferenceservice.finalizers
+    - odh.inferenceservice.finalizers
+    generation: 6
+    labels:
+      opendatahub.io/model-type: generative
+    name: gaudi-qwen3-14b
+    namespace: cost-aware-inference-demo
+    resourceVersion: "1352261480"
+    uid: ebbfab93-6d08-4338-bc59-324eb0889f9b
+  spec:
+    predictor:
+      automountServiceAccountToken: false
+      maxReplicas: 1
+      minReplicas: 1
+      model:
+        args:
+        - --dtype=bfloat16
+        - --max-model-len=16384
+        - --max-num-seqs=16
+        - --chat-template
+        - /mnt/models/chat_template_nothink.jinja
+        modelFormat:
+          name: vLLM
+        name: ""
+        protocolVersion: v2
+        resources:
+          limits:
+            cpu: "16"
+            habana.ai/gaudi: "1"
+            memory: 64Gi
+          requests:
+            cpu: "2"
+            habana.ai/gaudi: "1"
+            memory: 32Gi
+        runtime: vllm-gaudi-runtime
+        storageUri: pvc://qwen3-14b-model
+        volumeMounts:
+        - mountPath: /dev/shm
+          name: shm
+        - mountPath: /var/log/habana_logs
+          name: habana-logs
+      volumes:
+      - emptyDir:
+          medium: Memory
+          sizeLimit: 8Gi
+        name: shm
+      - emptyDir: {}
+        name: habana-logs
+  status:
+    address:
+      url: http://gaudi-qwen3-14b-predictor.cost-aware-inference-demo.svc.cluster.local:8080
+    components:
+      predictor:
+        url: http://gaudi-qwen3-14b-predictor-cost-aware-inference-demo.example.com
+    conditions:
+    - lastTransitionTime: "2026-12-10T15:43:10Z"
+      status: "True"
+      type: IngressReady
+    - lastTransitionTime: "2026-12-10T16:41:07Z"
+      message: ReplicaSet "gaudi-qwen3-14b-predictor-db9474686" has successfully progressed.
+      reason: NewReplicaSetAvailable
+      status: "True"
+      type: PredictorReady
+    - lastTransitionTime: "2026-12-10T16:41:07Z"
+      status: "True"
+      type: Ready
+    - lastTransitionTime: "2026-12-10T15:43:10Z"
+      severity: Info
+      status: "False"
+      type: Stopped
+    deploymentMode: Standard
+    modelStatus:
+      copies:
+        failedCopies: 0
+        totalCopies: 1
+      states:
+        activeModelState: Loaded
+        targetModelState: Loaded
+      transitionStatus: UpToDate
+    observedGeneration: 6
+    servingRuntimeName: vllm-gaudi-runtime
+    url: http://gaudi-qwen3-14b-predictor.cost-aware-inference-demo.svc.cluster.local
+- apiVersion: serving.kserve.io/v1beta1
+  kind: InferenceService
+  metadata:
+    annotations:
+      kubectl.kubernetes.io/last-applied-configuration: |
+        {"apiVersion":"serving.kserve.io/v1beta1","kind":"InferenceService","metadata":{"annotations":{"opendatahub.io/hardware-profile-name":"xeon-small","opendatahub.io/hardware-profile-namespace":"redhat-ods-applications","opendatahub.io/model-type":"generative","openshift.io/display-name":"Qwen 2.5 3B Instruct CPU","security.opendatahub.io/enable-auth":"false","serving.kserve.io/deploymentMode":"Standard"},"name":"qwen25-3b-cpu","namespace":"cost-aware-inference-demo"},"spec":{"predictor":{"maxReplicas":1,"minReplicas":1,"model":{"args":["--dtype=bfloat16","--enforce-eager","--enable-prefix-caching","--max-model-len=4096","--max-num-seqs=16"],"env":[{"name":"VLLM_CPU_KVCACHE_SPACE","value":"8"},{"name":"VLLM_CPU_NUM_OF_RESERVED_CPU","value":"1"}],"modelFormat":{"name":"vLLM"},"resources":{"limits":{"cpu":"32","memory":"64Gi"},"requests":{"cpu":"32","memory":"64Gi"}},"runtime":"vllm-cpu-runtime","storageUri":"hf://Qwen/Qwen2.5-3B-Instruct","volumeMounts":[{"mountPath":"/dev/shm","name":"shm"}]},"volumes":[{"emptyDir":{"medium":"Memory","sizeLimit":"8Gi"},"name":"shm"}]}}}
+      modelFormat: vLLM
+      opendatahub.io/hardware-profile-name: xeon-small
+      opendatahub.io/hardware-profile-namespace: redhat-ods-applications
+      opendatahub.io/model-type: generative
+      openshift.io/display-name: Qwen 2.5 3B Instruct CPU
+      security.opendatahub.io/enable-auth: "false"
+      serving.kserve.io/deploymentMode: Standard
+    creationTimestamp: "2026-09-30T14:50:08Z"
+    finalizers:
+    - inferenceservice.finalizers
+    - odh.inferenceservice.finalizers
+    generation: 1
+    name: qwen25-3b-cpu
+    namespace: cost-aware-inference-demo
+    resourceVersion: "1088277465"
+    uid: ca4829ea-356c-4b77-be82-abd99494b9d5
+  spec:
+    predictor:
+      automountServiceAccountToken: false
+      maxReplicas: 1
+      minReplicas: 1
+      model:
+        args:
+        - --dtype=bfloat16
+        - --enforce-eager
+        - --enable-prefix-caching
+        - --max-model-len=4096
+        - --max-num-seqs=16
+        env:
+        - name: VLLM_CPU_KVCACHE_SPACE
+          value: "8"
+        - name: VLLM_CPU_NUM_OF_RESERVED_CPU
+          value: "1"
+        modelFormat:
+          name: vLLM
+        name: ""
+        protocolVersion: v2
+        resources:
+          limits:
+            cpu: "32"
+            memory: 64Gi
+          requests:
+            cpu: "32"
+            memory: 64Gi
+        runtime: vllm-cpu-runtime
+        storageUri: hf://Qwen/Qwen2.5-3B-Instruct
+        volumeMounts:
+        - mountPath: /dev/shm
+          name: shm
+      volumes:
+      - emptyDir:
+          medium: Memory
+          sizeLimit: 8Gi
+        name: shm
+  status:
+    address:
+      url: http://qwen25-3b-cpu-predictor.cost-aware-inference-demo.svc.cluster.local:8080
+    components:
+      predictor:
+        url: http://qwen25-3b-cpu-predictor-cost-aware-inference-demo.example.com
+    conditions:
+    - lastTransitionTime: "2026-09-30T14:50:08Z"
+      status: "True"
+      type: IngressReady
+    - lastTransitionTime: "2026-10-22T14:47:47Z"
+      message: Preserving existing auth proxy container to avoid pod restart
+      reason: AuthProxyPreserved
+      severity: Info
+      status: "False"
+      type: LatestDeploymentReady
+    - lastTransitionTime: "2026-11-19T20:18:16Z"
+      message: ReplicaSet "qwen25-3b-cpu-predictor-5f75c5bcdb" has successfully progressed.
+      reason: NewReplicaSetAvailable
+      status: "True"
+      type: PredictorReady
+    - lastTransitionTime: "2026-11-19T20:18:16Z"
+      status: "True"
+      type: Ready
+    - lastTransitionTime: "2026-09-30T14:50:08Z"
+      severity: Info
+      status: "False"
+      type: Stopped
+    deploymentMode: Standard
+    modelStatus:
+      copies:
+        failedCopies: 0
+        totalCopies: 1
+      states:
+        activeModelState: Loaded
+        targetModelState: Loaded
+      transitionStatus: UpToDate
+    observedGeneration: 1
+    servingRuntimeName: vllm-cpu-runtime
+    url: http://qwen25-3b-cpu-predictor.cost-aware-inference-demo.svc.cluster.local
+kind: List
+metadata:
+  resourceVersion: ""

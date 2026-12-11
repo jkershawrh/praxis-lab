@@ -1,0 +1,171 @@
+apiVersion: v1
+items:
+- apiVersion: v1
+  data:
+    single.yaml: |
+      # Single-stage experiment: `model_selection` with a wired SemanticModelSelector.
+      #
+      # This is the forward path from README "Forward path", exercised. The two-stage
+      # spike exists because a filter condition only ever reads the *original* client
+      # headers, so a classification cannot drive routing in the hop that produced it.
+      # A purpose-built selector removes that limit: it runs during request-body
+      # pre-read, before ordinary on_request hooks, and it owns both the body model and
+      # the routing stamp. So one chain can classify, select, and route.
+      #
+      # What is left here is stock routing plus one filter:
+      #
+      #   model_selection   asks the classifier (via SemanticModelSelector) for the
+      #                     effective model, writes it into the body and into
+      #                     X-Gateway-Model-Name, before the router runs.
+      #   router            routes on that header. Two clusters, one per model.
+      #   load_balancer     one endpoint per cluster.
+      #
+      # There is no model rewrite here because selection already writes the name each
+      # backend serves. Both backends return 404 for a name they do not serve, so that
+      # is the contract, not a nicety.
+      #
+      # Selection is conditioned on POST /v1/chat/completions because that is the only
+      # operation it supports. Everything else bypasses it and keeps client routing
+      # headers, which is why the header name here must not be one a route trusts
+      # without a chat request behind it.
+
+      listeners:
+        - name: gateway
+          address: "0.0.0.0:8080"
+          filter_chains: [gateway]
+
+      filter_chains:
+        - name: gateway
+          filters:
+            - filter: model_selection
+              conditions:
+                - when:
+                    methods: [POST]
+                    path: /v1/chat/completions
+              mode: auto_route
+              header: X-Gateway-Model-Name
+
+            # Longest prefix wins. The header-qualified route takes the small model;
+            # every other request, including one with no stamp at all, takes the
+            # accelerator cluster. A missing header is the degraded path, and it
+            # degrades toward the model that can serve anything.
+            - filter: router
+              routes:
+                - path_prefix: "/v1/chat/completions"
+                  headers:
+                    x-gateway-model-name: qwen25-3b-cpu
+                  cluster: small
+                - path_prefix: "/"
+                  cluster: large
+
+            - filter: load_balancer
+              clusters:
+                - name: small
+                  endpoints:
+                    - "qwen25-3b-cpu-predictor.cost-aware-inference-demo.svc.cluster.local:8080"
+                - name: large
+                  endpoints:
+                    - "gaudi-qwen3-14b-predictor.cost-aware-inference-demo.svc.cluster.local:8080"
+
+      admin:
+        # Health and Prometheus metrics. Off by default upstream, so the selector's
+        # decisions counter is invisible without it. Binding beyond loopback is
+        # allowed for metrics_address; this is a lab Deployment, not an exposure story.
+        metrics_address: "0.0.0.0:9901"
+
+      insecure_options:
+        allow_private_endpoints: true
+        allow_private_upstreams: true
+  kind: ConfigMap
+  metadata:
+    annotations:
+      kubectl.kubernetes.io/last-applied-configuration: |
+        {"apiVersion":"v1","data":{"single.yaml":"# Single-stage experiment: `model_selection` with a wired SemanticModelSelector.\n#\n# This is the forward path from README \"Forward path\", exercised. The two-stage\n# spike exists because a filter condition only ever reads the *original* client\n# headers, so a classification cannot drive routing in the hop that produced it.\n# A purpose-built selector removes that limit: it runs during request-body\n# pre-read, before ordinary on_request hooks, and it owns both the body model and\n# the routing stamp. So one chain can classify, select, and route.\n#\n# What is left here is stock routing plus one filter:\n#\n#   model_selection   asks the classifier (via SemanticModelSelector) for the\n#                     effective model, writes it into the body and into\n#                     X-Gateway-Model-Name, before the router runs.\n#   router            routes on that header. Two clusters, one per model.\n#   load_balancer     one endpoint per cluster.\n#\n# There is no model rewrite here because selection already writes the name each\n# backend serves. Both backends return 404 for a name they do not serve, so that\n# is the contract, not a nicety.\n#\n# Selection is conditioned on POST /v1/chat/completions because that is the only\n# operation it supports. Everything else bypasses it and keeps client routing\n# headers, which is why the header name here must not be one a route trusts\n# without a chat request behind it.\n\nlisteners:\n  - name: gateway\n    address: \"0.0.0.0:8080\"\n    filter_chains: [gateway]\n\nfilter_chains:\n  - name: gateway\n    filters:\n      - filter: model_selection\n        conditions:\n          - when:\n              methods: [POST]\n              path: /v1/chat/completions\n        mode: auto_route\n        header: X-Gateway-Model-Name\n\n      # Longest prefix wins. The header-qualified route takes the small model;\n      # every other request, including one with no stamp at all, takes the\n      # accelerator cluster. A missing header is the degraded path, and it\n      # degrades toward the model that can serve anything.\n      - filter: router\n        routes:\n          - path_prefix: \"/v1/chat/completions\"\n            headers:\n              x-gateway-model-name: qwen25-3b-cpu\n            cluster: small\n          - path_prefix: \"/\"\n            cluster: large\n\n      - filter: load_balancer\n        clusters:\n          - name: small\n            endpoints:\n              - \"qwen25-3b-cpu-predictor.cost-aware-inference-demo.svc.cluster.local:8080\"\n          - name: large\n            endpoints:\n              - \"gaudi-qwen3-14b-predictor.cost-aware-inference-demo.svc.cluster.local:8080\"\n\nadmin:\n  # Health and Prometheus metrics. Off by default upstream, so the selector's\n  # decisions counter is invisible without it. Binding beyond loopback is\n  # allowed for metrics_address; this is a lab Deployment, not an exposure story.\n  metrics_address: \"0.0.0.0:9901\"\n\ninsecure_options:\n  allow_private_endpoints: true\n  allow_private_upstreams: true\n"},"kind":"ConfigMap","metadata":{"annotations":{},"name":"praxis-single-config","namespace":"agma-spike"}}
+    creationTimestamp: "2026-12-10T22:35:29Z"
+    name: praxis-single-config
+    namespace: agma-spike
+    resourceVersion: "1355523836"
+    uid: 143b200b-94a6-4734-9f03-f7b6bc9d83bf
+- apiVersion: v1
+  data:
+    policy.yaml: |
+      # Policy stage: the gateway's actual routing policy.
+      #
+      # Every filter here is a stock 0.14.0 filter, so this stage validates and runs
+      # on the published image. Two documented mechanisms do the work:
+      #
+      #   router          routes on the X-Complexity header, which the ingress stage
+      #                   stamped. Router matching sees headers as earlier filters
+      #                   left them, so this is the supported way to route on a
+      #                   promoted fact.
+      #   model rewrite   maps the stable client-facing model to the name each
+      #                   backend actually serves. Both backends reject a model name
+      #                   they do not serve (measured: HTTP 404), so this is required,
+      #                   not cosmetic.
+      #
+      # The client-facing model stays "approved-model" on every request. Only the
+      # routing header and the backend model name differ.
+
+      listeners:
+        - name: policy
+          address: "0.0.0.0:8080"
+          filter_chains: [policy]
+
+      filter_chains:
+        - name: policy
+          filters:
+            # Longest prefix wins, so the header-qualified route is tried first and
+            # the catch-all handles everything else (including a missing header).
+            - filter: router
+              routes:
+                - path_prefix: "/v1/chat/completions"
+                  headers:
+                    x-complexity: SIMPLE
+                  cluster: small
+                - path_prefix: "/"
+                  cluster: large
+
+            # The two rewrites are mutually exclusive: SIMPLE goes to the small
+            # model, everything else (MEDIUM, COMPLEX, REASONING, or no signal at
+            # all) goes to the approved accelerator model.
+            - filter: openai_responses_model_rewrite
+              conditions:
+                - when:
+                    headers:
+                      x-complexity: SIMPLE
+              model_aliases:
+                approved-model: qwen25-3b-cpu
+
+            - filter: openai_responses_model_rewrite
+              conditions:
+                - unless:
+                    headers:
+                      x-complexity: SIMPLE
+              model_aliases:
+                approved-model: gaudi-qwen3-14b
+
+            - filter: load_balancer
+              clusters:
+                - name: small
+                  endpoints:
+                    - "qwen25-3b-cpu-predictor.cost-aware-inference-demo.svc.cluster.local:8080"
+                - name: large
+                  endpoints:
+                    - "gaudi-qwen3-14b-predictor.cost-aware-inference-demo.svc.cluster.local:8080"
+
+      insecure_options:
+        allow_private_endpoints: true
+        allow_private_upstreams: true
+  kind: ConfigMap
+  metadata:
+    annotations:
+      kubectl.kubernetes.io/last-applied-configuration: |
+        {"apiVersion":"v1","data":{"policy.yaml":"# Policy stage: the gateway's actual routing policy.\n#\n# Every filter here is a stock 0.14.0 filter, so this stage validates and runs\n# on the published image. Two documented mechanisms do the work:\n#\n#   router          routes on the X-Complexity header, which the ingress stage\n#                   stamped. Router matching sees headers as earlier filters\n#                   left them, so this is the supported way to route on a\n#                   promoted fact.\n#   model rewrite   maps the stable client-facing model to the name each\n#                   backend actually serves. Both backends reject a model name\n#                   they do not serve (measured: HTTP 404), so this is required,\n#                   not cosmetic.\n#\n# The client-facing model stays \"approved-model\" on every request. Only the\n# routing header and the backend model name differ.\n\nlisteners:\n  - name: policy\n    address: \"0.0.0.0:8080\"\n    filter_chains: [policy]\n\nfilter_chains:\n  - name: policy\n    filters:\n      # Longest prefix wins, so the header-qualified route is tried first and\n      # the catch-all handles everything else (including a missing header).\n      - filter: router\n        routes:\n          - path_prefix: \"/v1/chat/completions\"\n            headers:\n              x-complexity: SIMPLE\n            cluster: small\n          - path_prefix: \"/\"\n            cluster: large\n\n      # The two rewrites are mutually exclusive: SIMPLE goes to the small\n      # model, everything else (MEDIUM, COMPLEX, REASONING, or no signal at\n      # all) goes to the approved accelerator model.\n      - filter: openai_responses_model_rewrite\n        conditions:\n          - when:\n              headers:\n                x-complexity: SIMPLE\n        model_aliases:\n          approved-model: qwen25-3b-cpu\n\n      - filter: openai_responses_model_rewrite\n        conditions:\n          - unless:\n              headers:\n                x-complexity: SIMPLE\n        model_aliases:\n          approved-model: gaudi-qwen3-14b\n\n      - filter: load_balancer\n        clusters:\n          - name: small\n            endpoints:\n              - \"qwen25-3b-cpu-predictor.cost-aware-inference-demo.svc.cluster.local:8080\"\n          - name: large\n            endpoints:\n              - \"gaudi-qwen3-14b-predictor.cost-aware-inference-demo.svc.cluster.local:8080\"\n\ninsecure_options:\n  allow_private_endpoints: true\n  allow_private_upstreams: true\n"},"kind":"ConfigMap","metadata":{"annotations":{},"name":"praxis-policy-config","namespace":"agma-spike"}}
+    creationTimestamp: "2026-12-10T20:53:26Z"
+    name: praxis-policy-config
+    namespace: agma-spike
+    resourceVersion: "1354599764"
+    uid: e4dccce7-1190-4e77-b386-678de1d978d7
+kind: List
+metadata:
+  resourceVersion: ""

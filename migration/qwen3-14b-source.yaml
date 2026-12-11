@@ -1,0 +1,35 @@
+# Read-only import of the model weights that live on a PVC in
+# cost-aware-inference-demo. The provisioner renames (archives) a directory when
+# its PVC is deleted, so the new namespace gets its own copy rather than a
+# second pointer at the same path.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: qwen3-14b-source
+spec:
+  capacity:
+    storage: 45Gi
+  accessModes:
+    - ReadOnlyMany
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    namespace: ai-models
+    name: qwen3-14b-source
+  nfs:
+    server: 192.168.1.199
+    path: /mnt/nfs/cost-aware-inference-demo-qwen3-14b-model-pvc-03f288ed-aae9-451e-bd10-8f91324efa15
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qwen3-14b-source
+  namespace: ai-models
+spec:
+  accessModes:
+    - ReadOnlyMany
+  storageClassName: ""
+  volumeName: qwen3-14b-source
+  resources:
+    requests:
+      storage: 45Gi

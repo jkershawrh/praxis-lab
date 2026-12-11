@@ -1,0 +1,92 @@
+apiVersion: v1
+items:
+- apiVersion: serving.kserve.io/v1alpha1
+  kind: ServingRuntime
+  metadata:
+    annotations:
+      kubectl.kubernetes.io/last-applied-configuration: |
+        {"apiVersion":"serving.kserve.io/v1alpha1","kind":"ServingRuntime","metadata":{"annotations":{"opendatahub.io/runtime-version":"v0.24.0","openshift.io/display-name":"vLLM CPU ServingRuntime for KServe"},"labels":{"opendatahub.io/dashboard":"true"},"name":"vllm-cpu-runtime","namespace":"cost-aware-inference-demo"},"spec":{"annotations":{"opendatahub.io/kserve-runtime":"vllm","prometheus.io/path":"/metrics","prometheus.io/port":"8080"},"containers":[{"args":["--port=8080","--model=/mnt/models","--served-model-name={{.Name}}"],"command":["python","-m","vllm.entrypoints.openai.api_server"],"env":[{"name":"HF_HOME","value":"/tmp/hf_home"}],"image":"registry.redhat.io/rhaii/vllm-cpu-rhel9@sha256:578e9946e60a14596185937f6a083c1d42f3cff343b18648090b9ac80691d2e0","name":"kserve-container","ports":[{"containerPort":8080,"protocol":"TCP"}]}],"multiModel":false,"supportedModelFormats":[{"autoSelect":false,"name":"vLLM"}]}}
+      opendatahub.io/runtime-version: v0.24.0
+      openshift.io/display-name: vLLM CPU ServingRuntime for KServe
+    creationTimestamp: "2026-09-30T14:50:08Z"
+    generation: 1
+    labels:
+      opendatahub.io/dashboard: "true"
+    name: vllm-cpu-runtime
+    namespace: cost-aware-inference-demo
+    resourceVersion: "485711535"
+    uid: a50b7485-fcae-4d7c-b78a-7b12ca892a10
+  spec:
+    annotations:
+      opendatahub.io/kserve-runtime: vllm
+      prometheus.io/path: /metrics
+      prometheus.io/port: "8080"
+    containers:
+    - args:
+      - --port=8080
+      - --model=/mnt/models
+      - --served-model-name={{.Name}}
+      command:
+      - python
+      - -m
+      - vllm.entrypoints.openai.api_server
+      env:
+      - name: HF_HOME
+        value: /tmp/hf_home
+      image: registry.redhat.io/rhaii/vllm-cpu-rhel9@sha256:578e9946e60a14596185937f6a083c1d42f3cff343b18648090b9ac80691d2e0
+      name: kserve-container
+      ports:
+      - containerPort: 8080
+        protocol: TCP
+    multiModel: false
+    supportedModelFormats:
+    - autoSelect: false
+      name: vLLM
+- apiVersion: serving.kserve.io/v1alpha1
+  kind: ServingRuntime
+  metadata:
+    annotations:
+      kubectl.kubernetes.io/last-applied-configuration: |
+        {"apiVersion":"serving.kserve.io/v1alpha1","kind":"ServingRuntime","metadata":{"annotations":{"opendatahub.io/recommended-accelerators":"[\"habana.ai/gaudi\"]","opendatahub.io/runtime-version":"v0.24.0","openshift.io/display-name":"vLLM Intel Gaudi Accelerator ServingRuntime for KServe"},"labels":{"opendatahub.io/dashboard":"true"},"name":"vllm-gaudi-runtime","namespace":"cost-aware-inference-demo"},"spec":{"annotations":{"opendatahub.io/kserve-runtime":"vllm","prometheus.io/path":"/metrics","prometheus.io/port":"8080"},"builtInAdapter":{"modelLoadingTimeoutMillis":90000},"containers":[{"args":["--port=8080","--model=/mnt/models","--served-model-name={{.Name}}"],"command":["python","-m","vllm.entrypoints.openai.api_server"],"env":[{"name":"HF_HOME","value":"/tmp/hf_home"}],"image":"registry.redhat.io/rhaii/vllm-gaudi-rhel9@sha256:f44bd360c45f3cd025491cfe608514263a1d00f8a6a5b6cc7ef9df31da749efd","name":"kserve-container","ports":[{"containerPort":8080,"protocol":"TCP"}]}],"multiModel":false,"supportedModelFormats":[{"autoSelect":false,"name":"vLLM"}]}}
+      opendatahub.io/recommended-accelerators: '["habana.ai/gaudi"]'
+      opendatahub.io/runtime-version: v0.24.0
+      openshift.io/display-name: vLLM Intel Gaudi Accelerator ServingRuntime for KServe
+    creationTimestamp: "2026-09-30T13:43:30Z"
+    generation: 1
+    labels:
+      opendatahub.io/dashboard: "true"
+    name: vllm-gaudi-runtime
+    namespace: cost-aware-inference-demo
+    resourceVersion: "485160424"
+    uid: 7de61cc0-98d8-4798-9ef9-6defdee51064
+  spec:
+    annotations:
+      opendatahub.io/kserve-runtime: vllm
+      prometheus.io/path: /metrics
+      prometheus.io/port: "8080"
+    builtInAdapter:
+      modelLoadingTimeoutMillis: 90000
+    containers:
+    - args:
+      - --port=8080
+      - --model=/mnt/models
+      - --served-model-name={{.Name}}
+      command:
+      - python
+      - -m
+      - vllm.entrypoints.openai.api_server
+      env:
+      - name: HF_HOME
+        value: /tmp/hf_home
+      image: registry.redhat.io/rhaii/vllm-gaudi-rhel9@sha256:f44bd360c45f3cd025491cfe608514263a1d00f8a6a5b6cc7ef9df31da749efd
+      name: kserve-container
+      ports:
+      - containerPort: 8080
+        protocol: TCP
+    multiModel: false
+    supportedModelFormats:
+    - autoSelect: false
+      name: vLLM
+kind: List
+metadata:
+  resourceVersion: ""

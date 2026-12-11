@@ -1,0 +1,15 @@
+== identity ==
+uid=1001430000(1001430000) gid=0(root) groups=0(root),1001430000
+== source ==
+41824545785	/src
+== target before ==
+Filesystem                                                                                 Size  Used Avail Use% Mounted on
+192.168.1.199:/mnt/nfs/ai-models-qwen3-14b-model-pvc-167b537c-8c03-4119-ae3f-298a68e3afe8  7.0T  2.6T  4.5T  37% /dst
+total 0
+== copying ==
+cp: cannot open '/src/./.cache/huggingface/trees/40c069824f4251a91eefaf281ebe4c544efd3e18.json' for reading: Permission denied
+cp: preserving times for '/dst/.': Operation not permitted
+
+real	32m17.825s
+user	0m0.002s
+sys	1m50.369s
