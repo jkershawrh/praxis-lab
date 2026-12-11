@@ -33,6 +33,21 @@ Classifier only:
 $OC exec -i -n redhat-ai-gateway-infra deploy/maas-api -- sh -s < load/probe.sh -- shim 64 64
 ```
 
+## Tuning the CPU model
+
+`probe.sh` only measures. The CPU model's thread binding is changed with:
+
+```sh
+$OC=/Users/jkershaw/bin/oc ./load/cpu-tune.sh apply    # 48 threads over NUMA nodes 0-1, CPU limit 48
+$OC=/Users/jkershaw/bin/oc ./load/cpu-tune.sh revert   # back to stock: auto binding, limit 32
+```
+
+It is idempotent and refuses to start a rollout it does not need. Two warnings:
+the model reloads (**~5 minutes** of downtime), and the rollout cannot surge —
+a second pod needs an 8-core *request* and the node has ~1.9 uncommitted — so
+the script deletes the old pod once the new one is `Pending`. Do not run it
+mid-demo.
+
 ## Summarise
 
 The output is CSV, one row per request. Wall clock of the whole batch gives

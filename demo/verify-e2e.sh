@@ -42,6 +42,13 @@ run() {
 }
 
 echo "prompt                                       label      http/time              model                  answer"
+
+# The gateway can return 500 on the first request after ~80 s idle (a stale
+# internal connection, see SCALE-TESTS.md). Burn one call so the five readings
+# below are about routing, not connection reuse.
+curl -s --max-time 60 -o /dev/null -X POST "$PRAXIS" -H 'Content-Type: application/json' \
+  -d '{"model":"warmup","messages":[{"role":"user","content":"warm-up"}],"max_tokens":8}' || true
+
 run SIMPLE    "What is the capital of Portugal?"
 run MEDIUM    "Write a Python function that reads a CSV file and returns the total of one column."
 run COMPLEX   "Design a microservices architecture for an online store with inventory, orders and payments."

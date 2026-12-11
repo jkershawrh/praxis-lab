@@ -145,15 +145,24 @@ window is not. That is recorded here rather than smoothed over.
 
 ### Under load
 
-Concurrency was measured separately; see `SCALE-TESTS.md`. The headline: the
-**CPU pool is the wall** (~2.2 s single, ~3–4 rps at best) while the accelerator
-kept climbing to **37.7 rps at 128 concurrent** with latency flat at ~1.5 s.
-Praxis and the classifier were not the limiting hop at any measured load.
+Concurrency was measured separately; see `SCALE-TESTS.md`. The stock CPU pool
+was the wall (~2.2 s single, ~3–4 rps at best) while the accelerator kept
+climbing to **37.7 rps at 128 concurrent** with latency flat at ~1.5 s. Praxis
+and the classifier were not the limiting hop at any measured load.
 
-Two things worth knowing before quoting those numbers: the `SIMPLE` label
-describes the prompt, not the latency — it is the *slow* branch — and after
-~80 s idle the gateway can return `500` on a fraction of the first burst
-(measured 9/16 once), which is a stale internal connection, not load.
+The CPU wall turned out to be vLLM's own thread pinning, not the hardware: with
+`VLLM_CPU_OMP_THREADS_BIND=auto` it uses one NUMA node (23 cores) no matter what
+the pod is given. Binding it across two NUMA nodes and lifting the matching CPU
+limit took a single request from **2.19 s to ~0.9 s** and 16-concurrent batch
+throughput from **3.3 to ~8.5 rps** (measured, three runs each, medians). The
+live cluster runs that tuning; `load/cpu-tune.sh apply|revert` is the change.
+
+Three things worth knowing before quoting those numbers: the `SIMPLE` label
+describes the prompt, not the latency — it is still the *slow* branch; the CPU
+curve is not monotonic (64 concurrent outran 32, unexplained, probably node
+noise); and after ~80 s idle the gateway can return `500` on a fraction of the
+first burst (measured 9/16 once), which is a stale internal connection, not
+load.
 
 ## Running it
 

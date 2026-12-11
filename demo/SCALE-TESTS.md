@@ -57,13 +57,95 @@ directions: accelerator **32.6 rps @64** and **58.3 rps @128**; CPU
 **0.61–0.84 rps @8–32**. That spread is real — the node is shared — and is
 why every claim below is a range or a shape, not a single figure.
 
+## The CPU branch: the wall was thread pinning, then the quota
+
+The baseline above ran the stock `VLLM_CPU_OMP_THREADS_BIND=auto`. In that mode
+vLLM does not use the pod's CPU allocation — it picks **NUMA node 0 and one
+thread per physical core there**, and pins to it. The engine log states it:
+
+```
+OpenMP thread binding info:
+  VLLM_CPU_OMP_THREADS_BIND='auto', auto_setup=True
+  local_world_size=1, reserve_cpu_num=1
+  core ids=[144..166]
+  reserved_cpus=[167]
+NUMA binding: MEMBIND ... nodes (0)
+```
+
+That is **23 cores on one of six NUMA nodes**, out of a 32-core quota. Two
+consequences:
+
+- The "not the quota" conclusion in §1 holds only in this mode. The quota never
+  binds because the binding never asks for more than 23 cores.
+- The node choice is `allowed_numa_nodes[local_rank]` — index 0 — so every pod
+  computes the same list. A second replica would pin to the same 23 cores.
+
+### Two changes, measured one at a time
+
+| # | Change | Effect |
+|---|---|---|
+| 1 | `VLLM_CPU_OMP_THREADS_BIND=0-47` (nodes 0 + 1, one thread per physical core) | 23 → 48 usable cores |
+| 2 | CPU **limit** 32 → 48 (request unchanged at 8) | the 32-core quota became the cap: **90 of 159** periods throttled during one 32-concurrent burst |
+
+`demo/load/cpu-tune.sh apply|revert` makes exactly these changes, and documents
+the rollout trap (a surge pod cannot schedule: it needs an 8-core request this
+node does not have, so the old pod has to go first).
+
+### Result
+
+`max_tokens=32`, three runs per level, medians; ranges are min–max across runs.
+
+| Concurrency | stock (23 cores, 32 quota) | tuned (48 cores, 48 quota) | ratio |
+|---|---|---|---|
+| 1 | 2.19 s (single run) | **0.90 s** (0.83–1.00) | 2.4× faster |
+| 8 | 0.95 rps | 4.07 rps (2.10–5.41) | — |
+| 16 | 3.27 rps | **8.49 rps** (7.37–8.98) | 2.6× |
+| 32 | 3.49 rps | **8.36 rps** (5.83–8.60) | 2.4× |
+| 64 | not measured | 13.77 rps (12.61–14.16) | — |
+
+All 360 measured requests came back on `qwen25-3b-maas`, zero non-200s. The
+`SIMPLE` branch held under every level, including 64 concurrent.
+
+After change 2 the pod was **not** throttled (16 of 137 periods, 0.22 s total)
+and peaked around **24 of its 48 cores** by `oc adm top` — so the quota is no
+longer the limit. *Inference:* with 16 sequence slots and ~24 cores busy, what
+is left is batch width. `--max-num-seqs` is the next lever; it was not changed.
+
+Two honest caveats:
+
+- **64 concurrent beat 32** (13.8 vs 8.4 rps), which a saturating engine should
+  not do. It is probably node noise — a neighbour's burst on the shared node —
+  but it was not explained. Read the 32 and 64 rows as shapes, not a curve.
+- **Memory stayed bound to NUMA node 0** (`MEMBIND ... nodes (0)`) while half
+  the threads now run on node 1's cores: remote memory on every step. This
+  build exposes no env knob for it. It is a plausible reason the gain is 2.4×
+  rather than ~4×, not a measured cause.
+
+### Replicas: why more of them would not have helped
+
+This was the obvious answer and it was checked before tuning:
+
+- **It does not schedule.** The node has **1,854m of uncommitted CPU request**
+  (285,646m of 287,500m); a replica requests 8 cores, so it goes `Pending`.
+  Memory is not the constraint (44% requested). Raising a *limit* is free;
+  raising a *request* is not.
+- **It would not add cores even if it scheduled.** Under `auto` binding every
+  replica selects NUMA index 0 and pins to the same 23 cores. The kubelet cannot
+  differentiate them either: `cpuManagerPolicy` is unset (`none`), so no
+  exclusive core sets are handed out.
+
+Replicas need a *per-replica* bind, which one Deployment template cannot
+express — two LLMIS objects on different NUMA nodes, or a static CPU manager.
+Not done, and not needed: the single replica now uses ~24 of the node's 288
+cores.
+
 ## Where the bottleneck is
 
-### 1. The CPU model is the wall — and it is not the quota
+### 1. The CPU model is the wall — its own threading, then the quota
 
 The `SIMPLE` branch tops out around **3–4 rps** and its p50 triples between 16
 and 32 concurrent. Three independent observations say the limit is vLLM decode
-on CPU, not Kubernetes:
+on CPU **as its own default binding pins it**, not Kubernetes:
 
 - **Bypassing Praxis changes nothing.** Direct-to-gateway CPU requests took
   12–14 s at 8 concurrent, the same as through Praxis. The proxy is not the
@@ -71,12 +153,14 @@ on CPU, not Kubernetes:
 - **The pod is not throttled.** Its cgroup shows `nr_throttled` unchanged
   across a sustained burst, while `oc adm top` shows it going from ~11 to
   **~21 cores**.
-- **The quota is not in play.** It requests 8 CPU, limits 32, and used more than
-  its request.
+- **The quota cannot bind.** It requests 8 CPU and limits 32, but the `auto`
+  binding only ever asks for 23 cores. Unpin it and the quota *does* become the
+  cap — that is change 2 in the tuning section above.
 
-So `--enforce-eager` CPU decode is simply slow, and adding concurrency past the
-16-slot ceiling buys queueing rather than throughput: batch rps *falls* from
-3.94 @16 to 2.62 @32 while max latency doubles.
+So `--enforce-eager` CPU decode is slow per bound core, and adding concurrency
+past the 16-slot ceiling buys queueing rather than throughput: batch rps *falls*
+from 3.94 @16 to 2.62 @32 while max latency doubles. Widening the binding
+raises the whole curve (tuning section) but does not change that shape.
 
 ### 2. The accelerator is still climbing at 128 — the next ceiling is the 16-slot batch
 
@@ -131,7 +215,7 @@ returning 429s and look like a stack limit. It is not.
 
 | Choice | You gain | You pay |
 |---|---|---|
-| `SIMPLE` → CPU | Frees the accelerator for hard prompts; no accelerator request at all | The "simple" path is the **slow** path: 2.19 s vs 0.39 s single, ~10× less throughput at load. The label describes the prompt, not the latency. |
+| `SIMPLE` → CPU | Frees the accelerator for hard prompts; no accelerator request at all | The "simple" path is the **slow** path: 0.9 s tuned (2.19 s stock) vs 0.39 s single, and ~3× less throughput at 32 concurrent (8.4 vs 24.6 rps). The label describes the prompt, not the latency. |
 | Four labels → two models | One cheap tier, one capable tier; `MEDIUM`/`COMPLEX`/`REASONING` share capacity | No differentiation inside the accelerator tier; a 14B rung exists only as an unapplied annex |
 | `--max-num-seqs=16` | Bounded memory; predictable batch | Caps concurrency per engine; CPU throughput *drops* past it and accelerator throughput flattens near it |
 | Classifier on CPU, cheap | No accelerator for routing; ~0.15 s per call | Near a decision boundary the label is batch-sensitive (34/26 pool split, below) |
@@ -140,9 +224,8 @@ returning 429s and look like a stack limit. It is not.
 
 ## Levers
 
-Exact names as deployed. None of these were changed during the tests below
-except where stated — this is the list of things worth trying, not a record of
-improvements.
+Exact names as deployed. Two rows were changed and measured (marked **changed**);
+the rest are things worth trying, not a record of improvements.
 
 | Lever | Current | What it changes | Cost / risk |
 |---|---|---|---|
@@ -154,12 +237,15 @@ improvements.
 | Shim replicas / CPU limit | 1 / 500m | Classification throughput | Already ~50× headroom vs the CPU pool |
 | `LLM_D_SC_CACHE` | `exact` | Removes repeat-classification cost | Makes repeated-prompt tests meaningless |
 | `RAYON_NUM_THREADS` (llm-d-sc) | 4 | Classifier CPU parallelism | Contends with the rest of the node |
-| `--max-num-seqs` (both LLMIS) | 16 | Engine batch width — the first thing to raise for accelerator throughput | More KV memory, worse tail latency; **not yet tested** |
+| `--max-num-seqs` (both LLMIS) | 16 | Engine batch width — now the named next lever for the CPU pool, and still the first for accelerator throughput | More KV memory, worse tail latency; **not yet tested** |
+| `VLLM_CPU_OMP_THREADS_BIND` (CPU model) | `0-47` (**changed**, was `auto`) | Which cores/NUMA nodes the OpenMP threads pin to; `auto` picks node 0 only — 23 cores. This was the whole CPU wall | 2.4–2.6× measured; memory bind stays on node 0, so half the threads read remote memory |
+| CPU model limit | `48` (**changed**, was `32`) | Headroom for the widened binding | Only binds once the binding exceeds 32 cores; limits are over-committed 184% already |
 | `--max-model-len` | 4096 | Context ceiling | Memory per sequence |
 | `--gpu-memory-utilization` | 0.60 (CPU model) | KV cache size | OOM / preemption if raised blindly |
 | `--enforce-eager` (CPU model) | on | Removes graph capture | Turning it off is the only obvious CPU decode lever; untested on this image |
 | Subscription `tokenRateLimits` | 1M / 1h | Removes the 3-minute quota wall | Weakens the 429 demo beat — use the metered subscription for that |
 | Accelerator replicas | 8 allocatable, **7 held** | More `granite` replicas | Nothing can be added without freeing one; verify before planning |
+| CPU model replicas | 1 | More `qwen` capacity | Needs 8 uncommitted cores (**1.85 available** → `Pending`) *and* a per-replica bind; `auto` pins every replica to the same 23 cores. See the tuning section |
 
 The highest-value "lever" is not a knob: **make vLLM metrics scrapeable**.
 Queue depth and TTFT are the two signals that would turn every inference above
@@ -203,10 +289,15 @@ into a measurement, and neither is reachable today.
 - One node, one replica per component, one tenant, 32 output tokens per request.
 - The accelerator ceiling at 128 concurrent was not found; it was still rising.
 - `--max-num-seqs` and `--enforce-eager` are suggested levers; they were **not**
-  changed or measured.
+  changed or measured. The CPU gain above came from binding and quota only.
+- The tuned CPU curve is still three runs on a shared node, and it is not
+  monotonic (64 beat 32). That inversion is unexplained, not a feature.
+- Memory remains bound to NUMA node 0 while threads span nodes 0–1. The remote-
+  memory cost was not removed, only lived with.
 - The idle-500 root cause is an inference from logs, not a reproduced mechanism.
 - Numbers measured from a pod, not through the demo console's Route. Re-measure
-  through whatever path the demo actually uses.
+  through whatever path the demo actually uses — especially the 0.9 s single
+  request, which is the figure the video would show.
 
 ## Reproduce
 
