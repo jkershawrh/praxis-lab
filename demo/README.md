@@ -150,6 +150,20 @@ was the wall (~2.2 s single, ~3–4 rps at best) while the accelerator kept
 climbing to **37.7 rps at 128 concurrent** with latency flat at ~1.5 s. Praxis
 and the classifier were not the limiting hop at any measured load.
 
+Peaks after tuning, at `max_tokens=32` through Praxis:
+
+| Branch | Concurrency | rps | p50 |
+|---|---|---|---|
+| Intel accelerator | 128 | **~50** (38–58 across runs) | 1.0–1.2 s |
+| CPU (tuned) | 64 | **12.6–14.2** | ~3.0 s |
+| CPU (tuned) | 128 | 7.8–23.3 (unstable) | 2.4–9.1 s |
+
+**128 concurrent is where measurement stopped, not where the stack stopped:**
+at 256 the 256 MiB load-generator pod was OOMKilled and returned a handful of
+rows. There is no 256 figure for either branch. The real long-run ceiling is the
+subscription — 1M tokens/hour ≈ **2.1 rps sustained**, which ~50 rps burns in
+about 2.5 minutes.
+
 The CPU wall turned out to be vLLM's own thread pinning, not the hardware: with
 `VLLM_CPU_OMP_THREADS_BIND=auto` it uses one NUMA node (23 cores) no matter what
 the pod is given. Binding it across two NUMA nodes and lifting the matching CPU

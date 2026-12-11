@@ -279,8 +279,13 @@ Measured on `rhgaudi3s2` 2026-12-11, curl total from a pod to
 
 | Branch | Wall clock | Samples |
 |---|---|---|
-| `SIMPLE` → CPU | **1.93 – 2.75 s** | 5 |
+| `SIMPLE` → CPU | **0.83 – 1.00 s** tuned; 1.93 – 2.75 s stock | 3 tuned / 5 stock |
 | everything else → accelerator | **0.17 – 0.31 s** | 9 |
+
+The CPU branch on the live cluster currently runs the tuned thread binding
+(`load/cpu-tune.sh apply`), which is where the ~0.9 s comes from. If the change
+is reverted, `SIMPLE` goes back to ~2–2.75 s — re-measure after any revert
+rather than mixing the two.
 
 Rules:
 
@@ -308,7 +313,7 @@ Total 300 s. Record in one take per beat; cut on beat boundaries.
 | Time | Beat | On screen | Narration gist |
 |---|---|---|---|
 | 0:00–0:35 | Cold open | Architecture strip, nothing lit | One endpoint, two very different pools. Show how one prompt reaches the right one. |
-| 0:35–1:45 | `simple-cpu` | Type the Portugal prompt, Run. Bars animate to SIMPLE 0.999. Pulse Praxis→llm-d-sc→MaaS→**CPU**. Client model crossed out, header shows qwen id. Answer + ~2 s. | The classifier ranked four labels and returned no route. The gateway turned a label into a model id. MaaS admitted it. The CPU pool answered. |
+| 0:35–1:45 | `simple-cpu` | Type the Portugal prompt, Run. Bars animate to SIMPLE 0.999. Pulse Praxis→llm-d-sc→MaaS→**CPU**. Client model crossed out, header shows qwen id. Answer + ~1 s. | The classifier ranked four labels and returned no route. The gateway turned a label into a model id. MaaS admitted it. The CPU pool answered. |
 | 1:45–2:50 | `complex-accel` | Same input, new prompt, no config change. Label COMPLEX → granite. Pulse to **accelerator**. Answer + ~0.3 s. Put the two timings side by side. | Same code path, different pool; the only thing that changed is which model the label mapped to. |
 | 2:50–3:45 | `admission-metered` | MaaS panel: models, `ready:true`, subscriptions. Switch to metered key; 3× 200 then 429 with the quota reason. | Praxis routed; MaaS is what said no. Policy lives in the subscription, not the proxy. |
 | 3:45–4:30 | Separation + config | Show the `PRAXIS_SEMANTIC_SELECTOR_MAP` env var for 5 s; optionally `kuadrant-console-plugin` b-roll of the Gateway/HTTPRoute. | Routing is a config change, not a rebuild. Change the map, change the pool. |
@@ -353,7 +358,8 @@ Production notes:
    (`qwen25-3b-maas`). Comparing them naively looks like a bug; it is not.
 9. `MAX_TOKENS`/timeouts: Praxis's selector timeout is 2 s
    (`PRAXIS_SEMANTIC_SELECTOR_TIMEOUT`). Do not set a client timeout below
-   ~10 s for the CPU branch — it legitimately takes ~2–3 s.
+   ~10 s for the CPU branch — it legitimately takes ~1 s tuned (~2–3 s stock,
+   and longer under a cold start or contention).
 10. If you change the demo Deployment, take a copy first; the previous agent
     left `demo/.praxis-single-backup.yaml` (gitignored, contains cluster state)
     for rollback.

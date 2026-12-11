@@ -57,6 +57,10 @@ directions: accelerator **32.6 rps @64** and **58.3 rps @128**; CPU
 **0.61–0.84 rps @8–32**. That spread is real — the node is shared — and is
 why every claim below is a range or a shape, not a single figure.
 
+The highest level measured on both branches is 128 concurrent; those runs, and
+the 256 attempt that killed the load generator, are in **Peak** (after the CPU
+tuning section).
+
 ## The CPU branch: the wall was thread pinning, then the quota
 
 The baseline above ran the stock `VLLM_CPU_OMP_THREADS_BIND=auto`. In that mode
@@ -139,13 +143,58 @@ express — two LLMIS objects on different NUMA nodes, or a static CPU manager.
 Not done, and not needed: the single replica now uses ~24 of the node's 288
 cores.
 
+## Peak: how far the harness got, and where it stopped
+
+Both branches, tuned CPU vs. accelerator, `max_tokens=32`, two runs at each
+level, through Praxis:
+
+| Branch | Concurrency | p50 | p95 | max | rps |
+|---|---|---|---|---|---|
+| CPU (48 cores) | 64 | 2.97–3.17 s | 4.43–4.98 s | 4.5–5.1 s | **12.6–14.2** |
+| CPU (48 cores) | 128 | 2.40 s | 3.40 s | 5.5 s | **23.3** |
+| CPU (48 cores) | 128 | 9.14 s | 15.49 s | 16.4 s | **7.8** |
+| Intel accelerator | 128 | 1.00–1.20 s | 1.84–2.10 s | 2.5–2.6 s | **49.2–51.2** |
+
+Read that as **two bands, not two numbers**.
+
+- **Accelerator: ~50 rps at 128 concurrent**, and latency barely moves
+  (p50 1.0–1.2 s). Earlier runs the same day gave 37.7 and 58.3 at the same
+  level, so the honest figure is **~38–58 rps**; ~50 is the centre.
+- **CPU: 12.6–14.2 rps at 64, and 7.8–23.3 at 128.** The 3× spread at 128 is
+  not repeatable behaviour, it is the shared node: the same pod, same config,
+  minutes apart. Quote the 64-concurrent band as the stable one, and the 128
+  number only with its range.
+
+**128 is where the measurement stopped, not where the stack stopped.** Two
+256-concurrent runs returned 27 and 5 rows, and the load generator
+(`deploy/maas-api`, 0.5 CPU / **256 MiB**) was `OOMKilled` with exit 137 and 6
+restarts. The client died; the models did not. So:
+
+- No 256-concurrent figure exists for either branch. Anything past 128 needs a
+  fatter client pod (raise that deployment's limit, or run the harness from a
+  dedicated pod).
+- The closest thing to a stack limit seen at 128: the accelerator was still
+  climbing, and the CPU pod was using ~24 of its 48 cores. Neither engine was
+  pinned to a wall.
+
+### The sustained ceiling is the quota, not the engines
+
+The 1M token/hour `maas-unlimited` allowance is the real long-run limit for both
+branches. At ~132 tokens per request (100 prompt + 32 completion) that is
+**~7,500 requests/hour ≈ 2.1 rps sustained for an hour**, for the pool as a
+whole. At the measured accelerator peak (~50 rps) the hour's tokens are gone in
+**about 2.5 minutes** — which is why the peak runs show no 429s (they are
+shorter than that) and why a long test would not behave like these numbers. See
+§7: a quota throttle looks exactly like a throughput wall.
+
 ## Where the bottleneck is
 
 ### 1. The CPU model is the wall — its own threading, then the quota
 
-The `SIMPLE` branch tops out around **3–4 rps** and its p50 triples between 16
-and 32 concurrent. Three independent observations say the limit is vLLM decode
-on CPU **as its own default binding pins it**, not Kubernetes:
+On the stock binding the `SIMPLE` branch tops out around **3–4 rps** and its p50
+triples between 16 and 32 concurrent. Three independent observations say the
+limit was vLLM decode on CPU **as its own default binding pinned it**, not
+Kubernetes:
 
 - **Bypassing Praxis changes nothing.** Direct-to-gateway CPU requests took
   12–14 s at 8 concurrent, the same as through Praxis. The proxy is not the
@@ -153,20 +202,23 @@ on CPU **as its own default binding pins it**, not Kubernetes:
 - **The pod is not throttled.** Its cgroup shows `nr_throttled` unchanged
   across a sustained burst, while `oc adm top` shows it going from ~11 to
   **~21 cores**.
-- **The quota cannot bind.** It requests 8 CPU and limits 32, but the `auto`
-  binding only ever asks for 23 cores. Unpin it and the quota *does* become the
-  cap — that is change 2 in the tuning section above.
+- **The quota cannot bind.** It requested 8 CPU and limited 32, but the `auto`
+  binding only ever asked for 23 cores. Unpin it and the quota *does* become
+  the cap — that is change 2 in the tuning section above.
 
 So `--enforce-eager` CPU decode is slow per bound core, and adding concurrency
 past the 16-slot ceiling buys queueing rather than throughput: batch rps *falls*
 from 3.94 @16 to 2.62 @32 while max latency doubles. Widening the binding
-raises the whole curve (tuning section) but does not change that shape.
+raises the whole curve ~2.4× (tuning section) and lets it reach 12–14 rps at 64
+concurrent, but does not change that shape.
 
 ### 2. The accelerator is still climbing at 128 — the next ceiling is the 16-slot batch
 
-Throughput rises 24.6 → 33.7 → 37.7 rps across 32/64/128, while latency stays
-flat at ~1.5 s mean. Nothing upstream is working hard (gateway proxy ~27
-millicores, Praxis ~10 millicores).
+Throughput rises 24.6 → 33.7 → 37.7 rps across 32/64/128 in one run and hit
+49–51 (58 in another) at 128, while latency stays flat at ~1–1.5 s mean.
+Nothing upstream is working hard (gateway proxy ~27 millicores, Praxis ~10
+millicores). The **~38–58 rps band at 128** is the widest honest statement; see
+"Peak" above for why 128 is where measurement stopped.
 
 *Inference, not measurement:* at 128 concurrent with 1.5 s mean, average
 in-flight is ~73 requests against `--max-num-seqs=16`. The request time is
@@ -207,9 +259,11 @@ rps). Treat any single run as one sample from that distribution.
 
 `maas-unlimited` is **1,000,000 tokens/hour**. One accelerator request at
 `max_tokens=32` billed **132 tokens** (100 prompt + 32 completion). At the
-measured 38 rps that is ~5,000 tokens/s ≈ **18M tokens/hour**, so the key is
-exhausted in roughly **3 minutes** of full-tilt load. A longer run will start
-returning 429s and look like a stack limit. It is not.
+measured 38–50 rps that is ~5,000–6,600 tokens/s ≈ **18–24M tokens/hour**, so the
+key is exhausted in roughly **2.5–3 minutes** of full-tilt load. A longer run
+will start returning 429s and look like a stack limit. It is not. Read the other
+way: 1M tokens/hour is **~7,500 requests/hour ≈ 2.1 rps sustained**, which is
+the only rate this stack can hold for an hour.
 
 ## Tradeoffs
 
@@ -264,7 +318,7 @@ into a measurement, and neither is reachable today.
    `payload-pre-processing` after idle. That attribution is inferred, not
    proven. **Always warm up and retry a 500 once**; otherwise it looks like the
    model failing under load.
-2. **Quota, not capacity.** 1M tokens/hour ≈ 3 minutes at 38 rps. A 429 in a
+2. **Quota, not capacity.** 1M tokens/hour ≈ 2.5–3 minutes at 38–50 rps. A 429 in a
    long run is the subscription, not the stack.
 3. **The classifier cache.** `LLM_D_SC_CACHE=exact` makes repeated prompts
    free. Vary the suffix every request.
@@ -277,7 +331,9 @@ into a measurement, and neither is reachable today.
 5. **The load generator is capped.** The `maas-api` pod is 0.5 CPU / 256 MiB,
    `ulimit -n 1024`, and **`/tmp` is read-only** — `curl -o /tmp/...` fails and
    reports `000`, which reads like a network error. Stream to `/dev/null` or
-   hold the body in a variable.
+   hold the body in a variable. At **256 concurrent it OOMKills** (exit 137, 6
+   restarts) and returns a handful of rows; a truncating CSV means the client
+   died, not the stack. Check `restartCount` before believing a short run.
 6. **Run-to-run variance of 1.5–5×** on a shared, 99%-requested node. Report
    ranges and shapes, and re-run the control.
 7. **No internal metrics.** vLLM `/metrics` is blocked; Praxis admin endpoints
@@ -288,6 +344,9 @@ into a measurement, and neither is reachable today.
 - No p95 at production load, no throughput guarantee, no capacity plan.
 - One node, one replica per component, one tenant, 32 output tokens per request.
 - The accelerator ceiling at 128 concurrent was not found; it was still rising.
+  **128 is the highest level measured.** 256 was attempted and produced nothing
+  usable: the 256 MiB load-generator pod was OOMKilled. No 256-concurrent figure
+  exists for either branch, and nothing above 128 is claimed.
 - `--max-num-seqs` and `--enforce-eager` are suggested levers; they were **not**
   changed or measured. The CPU gain above came from binding and quota only.
 - The tuned CPU curve is still three runs on a shared node, and it is not
