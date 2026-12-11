@@ -1,0 +1,104 @@
+# Demo gateway config: Praxis selects, MaaS admits.
+#
+# Two things are new relative to spike/semantic-routing/praxis/single.yaml:
+#
+#   1. The selector's map (env, not this file) now emits MaaS-published ids:
+#        PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=publishers/ai-models/models/qwen25-3b-maas,else=publishers/ai-models/models/granite-31-8b-maas
+#        PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL=publishers/ai-models/models/granite-31-8b-maas
+#      so `model_selection` writes the fully-qualified id into the body. That is
+#      what makes the MaaS root path route (its pre-processing copies the body
+#      `model` into X-Gateway-Model-Name verbatim).
+#
+#   2. The clusters point at the MaaS gateway instead of the predictor Services,
+#      and the upstream credential is injected here, from a Secret, so the
+#      client never holds it.
+#
+# NOT YET RUN. Three things must be checked on the cluster before this is
+# described as working (see ../README.md):
+#
+#   a. Upstream TLS trust. The MaaS gateway serves a service-CA certificate.
+#      `tls:` below has only `sni` in Praxis 0.14.0's schema, so verification
+#      uses the process trust store. Either mount the service-CA bundle and set
+#      SSL_CERT_FILE, or find the supported CA field. Until then the handshake
+#      is expected to fail.
+#   b. Egress. `agma-spike` is network-policied; it needs an explicit egress
+#      rule to openshift-ingress on 443, in addition to the classifier grant.
+#   c. Whether `credential_injection` in the patched spike build behaves as it
+#      does in the stock chart (header/prefix/strip semantics are unchanged
+#      upstream, but the spike runs a custom image).
+
+admin:
+  address: "127.0.0.1:9901"
+
+listeners:
+  - name: demo-gateway
+    address: "0.0.0.0:8080"
+    filter_chains:
+      - selection
+      - model-routing
+      - upstream-credentials
+
+filter_chains:
+  # 1. Ask llm-d-sc what the prompt is, and write its answer into the body and
+  #    the routing header. Only chat completions are supported; anything else
+  #    keeps the client's own header and takes the catch-all below.
+  - name: selection
+    filters:
+      - filter: model_selection
+        conditions:
+          - when:
+              methods: [POST]
+              path: /v1/chat/completions
+        mode: auto_route
+        header: X-Gateway-Model-Name
+
+  # 2. Route on the selected id. The CPU model is the only one that needs a
+  #    header-qualified rule; everything else — including a missing stamp — is
+  #    the accelerator path, because that is the model that can serve anything.
+  - name: model-routing
+    filters:
+      - filter: router
+        routes:
+          - path_prefix: "/v1/chat/completions"
+            headers:
+              x-gateway-model-name: publishers/ai-models/models/qwen25-3b-maas
+            cluster: maas-cpu
+          - path_prefix: "/"
+            cluster: maas-accel
+
+      # Both clusters are the same Service: the model is named in the request,
+      # not in the endpoint. They differ only so the router has something to
+      # select, exactly as the spike does with two predictor Services.
+      - filter: load_balancer
+        clusters:
+          - name: maas-cpu
+            endpoints:
+              - "maas-default-gateway-data-science-gateway-class.openshift-ingress.svc:443"
+            tls:
+              sni: "maas-default-gateway-data-science-gateway-class.openshift-ingress.svc"
+          - name: maas-accel
+            endpoints:
+              - "maas-default-gateway-data-science-gateway-class.openshift-ingress.svc:443"
+            tls:
+              sni: "maas-default-gateway-data-science-gateway-class.openshift-ingress.svc"
+
+  # 3. Replace whatever the caller sent with the MaaS key. The client holding no
+  #    upstream credential is the reason this demo can be shown at all.
+  - name: upstream-credentials
+    filters:
+      - filter: credential_injection
+        clusters:
+          - name: maas-cpu
+            header: Authorization
+            env_var: MAAS_API_KEY
+            header_prefix: "Bearer "
+            strip_client_credential: true
+          - name: maas-accel
+            header: Authorization
+            env_var: MAAS_API_KEY
+            header_prefix: "Bearer "
+            strip_client_credential: true
+
+insecure_options:
+  allow_private_endpoints: true
+  allow_private_upstreams: true
