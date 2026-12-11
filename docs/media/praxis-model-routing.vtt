@@ -84,8 +84,26 @@ Service gateway. You can find the demo and
 00:01:53.880 --> 00:01:56.740
 the routing configuration in Praxis Lab.
 
-00:02:06.900 --> 00:02:07.850
+00:02:06.322 --> 00:02:08.900
+We tested on the shared rh Gaudi three
+
+00:02:09.180 --> 00:02:12.340
+S two OpenShift lab. In a separate load
+
+00:02:12.420 --> 00:02:15.940
+test with OpenCode, the CPU pool peaked at
+
+00:02:16.020 --> 00:02:19.540
+sixteen concurrent requests in this sweep. The Intel
+
+00:02:19.600 --> 00:02:22.340
+accelerator pool was still climbing at a hundred
+
+00:02:22.380 --> 00:02:25.380
+and twenty-eight. These are short lab runs.
+
+00:02:26.900 --> 00:02:27.850
 Thanks, I’m Kersh.
 
-00:02:07.950 --> 00:02:14.900
+00:02:27.950 --> 00:02:34.900
 [Closing music]

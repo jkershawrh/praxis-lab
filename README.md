@@ -6,11 +6,13 @@ Use this repository to evaluate a customer pattern: applications integrate once 
 
 ## Watch the Praxis routing demo
 
-https://github.com/user-attachments/assets/769bcecb-7183-4ac5-b85f-ab4745967310
+https://github.com/user-attachments/assets/3f859324-379f-4325-afb6-247263733a09
 
 [Download the video (MP4)](docs/media/praxis-model-routing.mp4) · [English captions (WebVTT)](docs/media/praxis-model-routing.vtt) · [Run the demo console](demo/ui/README.md)
 
 [llm-d-sc on GitHub](https://github.com/llm-d-incubation/llm-d-semantic-classifier) · [Praxis quickstart](https://github.com/rh-ai-quickstart/ai-gateway-for-model-access)
+
+Recorded on the single-node `rhgaudi3s2` lab with OpenShift 4.36.5 and Red Hat OpenShift AI 3.5.5. The demo uses Qwen 2.5 3B on CPU and IBM Granite 3.1 8B on one Intel accelerator. At 2:06, the video summarizes a separate OpenCode-assisted load test with short batches on the shared lab node.
 
 ## Contents
 
