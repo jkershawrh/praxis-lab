@@ -949,12 +949,19 @@ gateway) and adds **no TTFT that is distinguishable from run-to-run noise**
 (paired A/B median −2 ms, spread −282…+522 ms). The gateway is not where
 latency goes; the CPU pool is.
 
+> **Superseded in part 3 (Step 14).** That A/B ran from inside the model pod, so
+> client and server shared a CPU cgroup. A neutral-client re-measurement with a
+> `pod_a`/`pod_b` control puts the hop at +19 ms median on the accelerator pair
+> (inside a ±20–35 ms noise floor) and cannot resolve it on the CPU pair. The
+> decode-throughput finding stands.
+
 ## What is still not true
 
-- **Only one model is MaaS-onboarded.** `qwen3-14b`, `granite-31-8b-accel`,
-  `llama-31-8b-accel`, `granite-31-8b-cpu` are plain KServe services; MaaS
-  cannot reference them (`MaaSModelRef` accepts `LLMInferenceService` only), and
-  converting them was deliberately out of scope for this step.
+- **Only one model was MaaS-onboarded at this point.** `qwen3-14b`,
+  `granite-31-8b-accel`, `llama-31-8b-accel`, `granite-31-8b-cpu` are plain
+  KServe services; MaaS cannot reference them (`MaaSModelRef` accepts
+  `LLMInferenceService` only). Part 3 adds a second, accelerator-backed
+  `LLMInferenceService` rather than converting the pool.
 - **The database is a POC pod**, not an operator-managed or HA Postgres.
 - **The Authorino CA trust fix is a cluster-local patch**, in the sense that no
   Red Hat operator applies it for you on 3.5.5; it is applied through a
@@ -962,3 +969,251 @@ latency goes; the CPU pool is.
 - **No key rotation, expiry or revocation test**; no multi-tenant isolation test
   beyond `system:authenticated`.
 - **No concurrency or load test** through the gateway.
+
+---
+
+# Execution log, part 3 (2026-12-11, late) — a second model, the URL contract, and a corrected hop cost
+
+Part 2 ended with one model, a working request path, and a latency claim measured
+from inside the model's own pod. This part onboards the model the demo actually
+wants to show, settles what a client must put in `base_url` by trying every
+candidate, and re-measures the gateway hop against a control.
+
+## Step 12 — onboarding an accelerator model without converting the pool
+
+The verified pool (`ai-models-accelerator-pool.yaml`) is plain KServe
+`InferenceService`s, and `MaaSModelRef.spec.modelRef.kind` has no
+`InferenceService` value. So the accelerator side needed its own
+`LLMInferenceService`. Two options were on the table:
+
+1. Convert `granite-31-8b-accel` in place — one workload, but it puts the
+   measured, routing-verified pool at risk for a documentation feature.
+2. Add a **separate** `LLMInferenceService` that mirrors it.
+
+Option 2 wins because the pool's value is that it is untouched and already
+proven: the semantic-routing proof (7/7) and the latency baseline both point at
+those two ISVCs. A second workload costs one accelerator from a node with 8
+allocatable / 6 in use; it risks nothing. `granite-31-8b-maas` is therefore the
+same modelcar, same accelerator image digest, same vLLM args as
+`granite-31-8b-accel`:
+
+| | `granite-31-8b-accel` (pool) | `granite-31-8b-maas` (MaaS) |
+|---|---|---|
+| weights | `oci://…modelcar-granite-3-1-8b-lab-v2:1.5-1747378709` | same |
+| image | `rhaii/vllm-gaudi-rhel9@sha256:f44bd360…` | same digest |
+| `--dtype/--max-model-len/--max-num-seqs` | `bfloat16 / 4096 / 16` | same |
+| extra arg | — | `--enable-force-include-usage` |
+| cpu request / limit | 8 / 32 | **4 / 16** |
+| accelerator | `habana.ai/gaudi: 1` | same |
+
+Two deltas, both forced:
+
+- `--enable-force-include-usage`. MaaS meters `usage.total_tokens`. Streaming
+  chat completions omit `usage` unless the client asks for it, and the quota
+  then never fires. This is a correctness requirement of the integration, not a
+  tuning choice.
+- cpu request 4 instead of 8. The node is at 97% CPU-requested; a request of 8
+  goes `Pending`. The accelerator does the work — the direct measurements below
+  show no throughput penalty. Limit stays 16.
+
+**The preset wrapper works with a non-CUDA image, but only because it was
+checked first.** The cluster preset (`v3-5-5-kserve-config-llm-template`)
+wraps the container in `/bin/bash -c` that detects RoCE, then execs
+`vllm serve /mnt/models --served-model-name <name> publishers/<ns>/models/<name>
+--port 8000 --ssl-certfile …` and probes for a few flags. Verified by exec in
+the accelerator image before writing the manifest: `bash` present, a `vllm`
+console script reporting `0.24.0+rhaiv.2`, `sort -V`, and all three probed
+flags (`--enable-ssl-refresh`, `--disable-access-log-for-endpoints`,
+`--shutdown-timeout`). Overriding only `template.containers[0].image` and
+`args` was therefore sufficient.
+
+Result: `LLMInferenceService/granite-31-8b-maas` `Ready=True` in ~4.5 minutes,
+pod `2/2`, `MaaSModelRef` `Ready`, a
+`TokenRateLimitPolicy/maas-trlp-granite-31-8b-maas` generated and ownerRef'd to
+the model's HTTPRoute, and `/v1/models` listing two entries. Note the pod is
+selected by name prefix (`granite-31-8b-maas-kserve-*`), not by the KServe
+label the ISVCs use.
+
+## Step 13 — what `base_url` has to be, measured
+
+`MaaSModelRef` status and the `url` field in `GET /v1/models` both advertise the
+gateway **root** (`https://…/`). That is not a usable OpenAI `base_url`, and the
+only way to know which path is usable was to try them all from an in-cluster
+client:
+
+| Request | Result |
+|---|---|
+| `POST /v1/chat/completions` (root), short model id | **404** |
+| `POST /publishers/ai-models/models/<model>/v1/chat/completions` | **403** `subscription maas-unlimited does not include model publishers/ai-models` |
+| `POST /ai-models/<model>/v1/chat/completions`, short model id | **200** |
+| `POST /ai-models/<model>/v1/chat/completions`, `publishers/…` id | **200** |
+| `POST /ai-models/<model>/v1/chat/completions` + routing header | **200** |
+| `POST /v1/chat/completions` (root) + routing header | **404** |
+
+So the contract is:
+
+```
+base_url = https://<gateway>/ai-models/<model>     # e.g. …/ai-models/granite-31-8b-maas
+```
+
+and the `model` field in the body is **not** used for routing or authorisation —
+the path is. Either id (`granite-31-8b-maas` or
+`publishers/ai-models/models/granite-31-8b-maas`) is accepted in the body.
+
+The 403 on the publisher-prefixed path is worth reading precisely: the request
+*routed* and the subscription rejected it, because the policy's model key is
+derived from the path's publisher namespace (`publishers/ai-models`) rather than
+the model. It is a policy-scoping mismatch, not a missing route.
+
+### The bare-path anomaly, and what bounds it
+
+KServe also generates, per model, a rule matching `Exact /v1/chat/completions`
+plus an `X-Gateway-Model-Name: publishers/<ns>/models/<model>` header, and a
+catch-all `PathPrefix /` with the same header. Those rules are **present in the
+live Envoy route table** — verified in the config dump, with the exact header
+values — and yet a request carrying exactly that header gets
+`404 NR route_not_found` from the router, for `/v1/chat/completions`,
+`/v1/chat/completions/`, `/v1/messages`, and `/zzz` alike. Lower-case header
+name, HTTP/1.1 and HTTP/2: all 404.
+
+A control rules out "this gateway cannot match on that header". A throwaway
+HTTPRoute on the same gateway, with `X-Probe-Header` and with
+`X-Gateway-Model-Name` at the identical value, behaves exactly as a header rule
+should:
+
+| Probe route request | Result |
+|---|---|
+| `/probe-upper` + header present | 401 (route matched, then Kuadrant rejected) |
+| `/probe-upper` + header absent | 404 |
+| `/probe-model-header` + real model id | 401 |
+| `/probe-model-header` + `bogus` | 404 |
+
+Header matching works; the failure is specific to the KServe-generated rules.
+The probe route was deleted afterwards. The mechanism is **not** established —
+what is established is that the route entries exist, the header arrives (the
+probe proves the header influences route selection), and the per-model prefix is
+the only path that works. Treat bare-path routing as broken on 3.5.5 rather than
+"ambiguous with two models": it 404'd with one model onboarded too.
+
+## Step 14 — the gateway hop, re-measured with a control
+
+Part 2's claim ("no TTFT distinguishable from noise, paired median −2 ms") was
+measured **from inside the model pod**, so client and server shared one CPU
+cgroup. On a contended CPU node that is not a measurement of the gateway. It is
+superseded.
+
+The re-measurement runs from a neutral pod (`bench-client`, `sleep`, no model
+work) and adds a control arm that the earlier run lacked: the *same direct URL*
+called twice per round (`pod_a`, `pod_b`). The difference between those two arms
+is the noise floor of the whole harness; a gateway delta is only real if it is
+larger than that.
+
+Accelerator pair, 64 completion tokens, 1 warm-up + 5 interleaved rounds:
+
+| Path | TTFT (ms, median) | Total for 64 tok (s) | Decode (tok/s) |
+|---|---|---|---|
+| `granite-31-8b-accel` direct ISVC | 42 | 0.71 | 95.5 |
+| `granite-31-8b-maas` direct pod | 52 | 0.64 | 106.8 |
+| `granite-31-8b-maas` via MaaS gateway | 67 | 0.67 | 110.1 |
+
+TTFT here is still prefill-dominated and noisy; decode throughput is the stable
+number, and it is **the same within spread on all three paths**. The gateway
+does not slow token generation.
+
+The control, `max_tokens=1` (pure TTFT), 20 rounds, 18 measured, rotating arm
+order:
+
+| Arm | TTFT median (ms) |
+|---|---|
+| `pod_a` (direct) | 28 |
+| `pod_b` (direct, same URL) | 28 |
+| `gw` (MaaS) | 46 |
+| control delta `pod_b − pod_a` | **−0** (−12…+36) |
+| **gateway delta `gw − mean(pod_a,pod_b)`** | **+19** (−45…+36) |
+
+On the accelerator model the noise floor is ±20–35 ms, and the gateway delta has
+the same magnitude: **about +19 ms at the median, not resolved above noise**.
+That is a real bound though: it is small enough that no client would notice, and
+large enough that claiming "zero" would be wrong.
+
+The same control on the CPU model (`qwen25-3b-maas`) does not resolve anything:
+
+| Arm | TTFT median (ms) |
+|---|---|
+| `pod_a` | 458 |
+| `pod_b` | 430 |
+| `gw` | 491 |
+| control delta | −50 (−143…+310) |
+| gateway delta | +55 (−227…+272) |
+
+A ±300 ms noise floor against a ~55 ms candidate effect — on a model whose TTFT
+is ~450 ms because it is CPU-bound — means this pool cannot measure the hop at
+all. That is the honest statement, and it is a statement about the CPU pool, not
+about the gateway.
+
+Reliability over later loops: 40/40 granite gateway chats clean (p50 55 ms,
+p95 205 ms, max 255 ms at 1 token), 20/20 qwen clean (p50 347 ms, p95 846 ms).
+
+## Step 15 — quota, now on both models and per model
+
+The metered key (`maas-metered`, 120 tok/1m) against `granite-31-8b-maas`, each
+request reporting `usage.total_tokens=100`:
+
+| Request | Result |
+|---|---|
+| 1 | 200 |
+| 2 | 200 |
+| 3–6 | **429** |
+
+Immediately afterwards the **same key** called `qwen25-3b-maas` and got 200. The
+counter key is per model
+(`models-as-a-service/<subscription>@<model-namespace>/<model-name>`), so
+exhausting granite does not block qwen. Both models are listed in both
+subscriptions, and `maas-metered` carries a 120 tok/1m limit for each.
+
+## Step 16 — the intermittent 500: where it is, and where it is not
+
+Roughly 3 of ~13 requests in one window returned a 23-byte
+`Internal Server Error.` after 207–234 ms. It is not the model:
+
+- Envoy logs the request as `500` with the upstream cluster already selected, so
+  routing succeeded and the model was the destination.
+- `payload-pre-processing` logs the request id 7×; `payload-processing` logs it
+  **0×**. The failure sits between the two ext_proc stages — i.e. inside the
+  Kuadrant wasm shim that runs between them, which is where auth, API-key
+  validation and rate limiting happen.
+- In the same second, `maas-api` logged `POST /internal/v1/api-keys/validate`
+  **500** with body text `lookup maas-db…: operation was canceled` /
+  `context canceled`, at 174–197 ms.
+- Every `AuthConfig` metadata HTTP call to
+  `https://maas-api…:8443/internal/v1/…` has `timeout: None`.
+
+That is consistent with: the wasm shim's metadata call to `maas-api` is canceled
+or fails, the shim turns that into a 500, and the client sees a body-less 500.
+What is not established is *why* the validate call is canceled — no Limitador
+errors, no Authorino errors at those timestamps, and 60 later requests were
+clean, so it is intermittent rather than a steady misconfiguration. It is
+recorded as an open defect with a bounded location, not fixed.
+
+## What part 3 corrects in the earlier record
+
+- **"Only one model is MaaS-onboarded."** No longer true: two are, one per pool.
+- **"The gateway adds no TTFT distinguishable from noise (paired median −2
+  ms)."** That measurement was taken from inside the model pod and is withdrawn.
+  The neutral-client control puts the hop at **+19 ms median on the accelerator
+  pair**, still within a ±20–35 ms noise floor, and unresolvable on the CPU pair.
+- **The `url` in `/v1/models` is the gateway root**, and the root is not a usable
+  chat base path — use `https://<gateway>/ai-models/<model>`.
+
+## What is still not true (part 3)
+
+- **Bare `/v1/chat/completions` + `X-Gateway-Model-Name` does not work**, even
+  though the route exists in Envoy. Cause unknown; per-model paths work.
+- **A second accelerator workload is the price of MaaS onboarding.** MaaS cannot
+  reference the plain-KServing pool, and converting it was declined.
+- **The intermittent 500 is bounded but not fixed.**
+- **Still no concurrency or load test**, and the Authorino/Limitador CPU limits
+  are untested as a bottleneck.
+- **The MaaS subscription model list is duplicated across two subscription
+  objects**; adding a model means editing `maas-access-and-quota.yaml`, not just
+  the model file.

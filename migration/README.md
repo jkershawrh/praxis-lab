@@ -141,7 +141,8 @@ correctness requirement. Details in `cpu-pool-plan.md`.
 4. ~~Delete `cost-aware-inference-demo` — only now, with the replacement serving.~~ Done; freed 44.8 cores (99% -> 83% requested).
 5. ~~Restore CPU pool sizing; add back the accelerator models from public modelcars.~~ CPU pool done; accelerator re-add is next.
 6. ~~Repoint the routing layer (`agma-spike`) at `ai-models`; re-run the proof.~~ Done, verified below.
-7. Enable MaaS on the routing layer — see `maas-enablement-investigation.md`.
+7. ~~Enable MaaS on the routing layer.~~ Done — gateway, two onboarded models,
+   policies and quota, measured end to end; see `maas-enablement-investigation.md`.
 
 ## After the move: the routing chain, verified
 
@@ -236,12 +237,36 @@ with `modelsAsAService: Managed` is on, and a request authenticated with an
 |---|---|---|
 | `Gateway/maas-default-gateway` | `maas-gateway.yaml` | `Programmed=True`, ClusterIP, service-CA cert |
 | POC Postgres for `maas-api` | `maas-poc-database.yaml` | `1/1`, `nfs-storage` (not `lvms-vg1`) |
-| `LLMInferenceService/qwen25-3b-maas` + `MaaSModelRef` + policies | `maas-model-qwen25-3b.yaml` | `Ready`, one model onboarded |
+| `LLMInferenceService/qwen25-3b-maas` (CPU) + `MaaSModelRef` | `maas-model-qwen25-3b.yaml` | `Ready` |
+| `LLMInferenceService/granite-31-8b-maas` (accelerator) + `MaaSModelRef` | `maas-model-granite-31-8b-accel.yaml` | `Ready`, ~4.5 min from apply |
+| `MaaSAuthPolicy` + `maas-unlimited` / `maas-metered` (both models) | `maas-access-and-quota.yaml` | `Active`, per-model counters |
 | Authorino → `maas-api` CA trust | `maas-authorino-ca-trust.yaml` | applied via `Authorino.spec.volumes` |
 
+One model per pool, so the gateway is demonstrated on the fast path and the
+cheap path rather than only on the slow one. The accelerator model is a
+**separate** `LLMInferenceService` — same modelcar, same accelerator image digest
+and same vLLM args as `granite-31-8b-accel` — because MaaS can only reference an
+`LLMInferenceService` and converting the verified pool was declined. The
+five-model pool, its `READY=True` state and the semantic-routing proof are
+untouched.
+
+**Client contract, measured rather than assumed:**
+
+```
+base_url = https://<gateway>/ai-models/<model>       # /ai-models/granite-31-8b-maas
+```
+
+The `url` that `/v1/models` advertises is the gateway **root**, and the root
+returns 404 for chat completions; `/publishers/...` paths route but the
+subscription rejects them with 403. The model id in the request body is not used
+for routing — the path is. Full 6-case matrix in
+`maas-enablement-investigation.md` (Step 13).
+
 Proven: 401 with no credentials, 200 with an OpenShift token, 200 with an API
-key, and **429 on the fourth request** against a 120 tok/1m subscription — three
-requests of exactly 40 `usage.total_tokens` each exhaust the window.
+key, and **429 on the third request** against a 120 tok/1m subscription on the
+granite path — two requests of `usage.total_tokens=100` exhaust the window, and
+the same key still gets 200 on the qwen path, because the counters are per
+model.
 
 Two things were real defects rather than configuration, and both are worth
 knowing before trying this anywhere else:
@@ -257,10 +282,14 @@ knowing before trying this anywhere else:
   OpenShift tokens worked. Fixed by overlaying Authorino's CA bundle with the
   service CA.
 
-Only `qwen25-3b-maas` is onboarded: `MaaSModelRef.spec.modelRef.kind` accepts
-`LLMInferenceService` only, so the verified KServe pool cannot be referenced
-without conversion, and converting it was deliberately left out of this step.
+Only `LLMInferenceService` workloads can be onboarded:
+`MaaSModelRef.spec.modelRef.kind` accepts `LLMInferenceService` or
+`ExternalModel`, so the verified KServe pool is not referenceable as-is. The two
+MaaS workloads mirror pool models rather than replace them.
+
+Gateway-hop latency, including the control experiment that replaced the earlier
+"−2 ms" claim: `latency-baseline.md`.
 
 Full execution log, evidence and open gaps:
-`maas-enablement-investigation.md`. Gateway-hop latency: `latency-baseline.md`.
+`maas-enablement-investigation.md` (parts 1–3).
 

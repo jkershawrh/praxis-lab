@@ -1,0 +1,101 @@
+# The accelerator half of the MaaS demo.
+#
+# This exists because MaaS on 3.5.5 can only onboard an `LLMInferenceService`,
+# so the verified accelerator pool (`ai-models-accelerator-pool.yaml`, plain
+# KServe `InferenceService`s) is invisible to it. Onboarding only the CPU model
+# would have meant demonstrating the gateway with the slowest model in the
+# building — 4 tok/s through a gateway that costs microseconds. This is the same
+# model `granite-31-8b-accel` serves, from the **same modelcar**, as a separate
+# workload, so the two can be compared across devices without touching the
+# verified pool.
+#
+# What is identical to `granite-31-8b-accel`:
+#   - the modelcar  oci://registry.redhat.io/rhelai1/modelcar-granite-3-1-8b-lab-v2
+#   - the image     rhaii/vllm-gaudi-rhel9, pinned by digest
+#   - the vLLM args --dtype=bfloat16 --max-model-len=4096 --max-num-seqs=16
+#   - the accelerator request (habana.ai/gaudi: 1), /dev/shm and habana-log mounts
+#
+# What differs, and why:
+#   - `--enable-force-include-usage`: MaaS meters `usage.total_tokens`; streaming
+#     chat completions omit it unless asked, and then the quota never fires.
+#   - cpu request 4 instead of 8: the node is at 97% CPU-requested and a
+#     `LLMInferenceService` that requests 8 will sit Pending. The accelerator,
+#     not the core count, does the work here — confirmed by measurement, see
+#     `latency-baseline.md`. Limit stays 16 so a burst is not throttled.
+#   - `spec.router.gateway.refs`: maas-controller validates that the
+#     LLMInferenceService's HTTPRoute has a parentRef for the tenant gateway.
+#
+# The cluster's LLM preset (`v3-5-5-kserve-config-llm-template`) supplies the
+# container wrapper: it execs
+#   vllm serve /mnt/models --served-model-name <name> publishers/<ns>/models/<name>
+#     --port 8000 --ssl-certfile .../tls.crt ...
+# and only needs an image that can run it. The accelerator image can: bash, a
+# `vllm` console script (0.24.0+rhaiv.2), `sort -V`, and every flag the wrapper
+# probes for (`--enable-ssl-refresh`, `--disable-access-log-for-endpoints`,
+# `--shutdown-timeout`) are all present. Verified by exec before writing this.
+#
+# One caveat that is not ours to fix: each model's HTTPRoute also includes a
+# rule for bare `/v1/chat/completions` selected by an `X-Gateway-Model-Name`
+# header, and that rule never matches — it returns 404 even though Envoy's route
+# table contains it (measured; see `maas-enablement-investigation.md`, Step 13).
+# Clients must therefore use the per-model prefix,
+# `/ai-models/<model>/v1/chat/completions`, which is what `base_url` should be.
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceService
+metadata:
+  name: granite-31-8b-maas
+  namespace: ai-models
+spec:
+  model:
+    name: granite-31-8b-maas
+    uri: oci://registry.redhat.io/rhelai1/modelcar-granite-3-1-8b-lab-v2:1.5-1747378709
+  replicas: 1
+  router:
+    gateway:
+      refs:
+        - name: maas-default-gateway
+          namespace: openshift-ingress
+    route: {}
+  template:
+    containers:
+      - name: main
+        image: registry.redhat.io/rhaii/vllm-gaudi-rhel9@sha256:f44bd360c45f3cd025491cfe608514263a1d00f8a6a5b6cc7ef9df31da749efd
+        args:
+          - --dtype=bfloat16
+          - --max-model-len=4096
+          - --max-num-seqs=16
+          - --enable-force-include-usage
+        resources:
+          requests:
+            cpu: "4"
+            memory: 32Gi
+            habana.ai/gaudi: "1"
+          limits:
+            cpu: "16"
+            memory: 64Gi
+            habana.ai/gaudi: "1"
+        volumeMounts:
+          - name: shm
+            mountPath: /dev/shm
+          - name: habana-logs
+            mountPath: /var/log/habana_logs
+    volumes:
+      - name: shm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 8Gi
+      - name: habana-logs
+        emptyDir: {}
+---
+# Registers the model with MaaS. Same contract as the CPU model: the name must
+# match the LLMInferenceService, and the controller derives the HTTPRoute parent
+# and the per-model policies from it.
+apiVersion: maas.opendatahub.io/v1alpha1
+kind: MaaSModelRef
+metadata:
+  name: granite-31-8b-maas
+  namespace: ai-models
+spec:
+  modelRef:
+    kind: LLMInferenceService
+    name: granite-31-8b-maas

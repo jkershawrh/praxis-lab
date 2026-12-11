@@ -26,6 +26,10 @@ Per model:
 - decode tok/s = `completion_tokens / (total - ttft)`. This deliberately
   excludes prefill, so it is a decode number, not an end-to-end number.
 
+The MaaS section at the end uses a different harness for a different question:
+it runs from an idle client pod in `ai-models` and calls each URL in turn, so the
+client never competes with the server for CPU.
+
 ## Results
 
 | Model | Pool | TTFT (ms) | Total for 64 tok (s) | Decode (tok/s) |
@@ -72,38 +76,70 @@ hurt, visibly.
 
 ## The MaaS hop: what the gateway costs
 
-A separate run added a third path for the same weights: `qwen25-3b-maas`
-(the `LLMInferenceService` MaaS can onboard) called directly at its pod
-Service, and called through `maas-default-gateway` with an API key, so the
-request passes Istio, Authorino, Limitador and token accounting. `qwen25-3b-cpu`
-is the same 3B weights behind the plain KServe path and is the reference.
+Two models are MaaS-onboarded, one per pool: `qwen25-3b-maas` (CPU, same weights
+as `qwen25-3b-cpu`) and `granite-31-8b-maas` (accelerator, same modelcar and
+accelerator image as `granite-31-8b-accel`). Each is measured on three paths:
+the plain-KServe reference ISVC, the MaaS workload's pod Service directly, and
+`https://<gateway>/ai-models/<model>` with an API key — so the request crosses
+Istio, Authorino, Limitador and token accounting.
 
-Interleaved, one warm-up round discarded, 5 measured rounds each:
+All numbers below were taken from a **neutral client pod** (`bench-client`, idle
+`sleep`), not from inside a model pod. That distinction matters: the earlier
+version of this section measured from inside the model pod, where client and
+server share a CPU cgroup, and produced a "the gateway costs nothing (−2 ms)"
+result that did not reproduce.
+
+Accelerator pair, 64 completion tokens, streaming, 1 warm-up + 5 interleaved
+rounds:
 
 | Path | TTFT (ms, median) | Total for 64 tok (s) | Decode (tok/s) |
 |---|---|---|---|
-| `qwen25-3b-cpu` direct KServe ISVC | 1027 | 14.30 | 4.8 |
-| `qwen25-3b-maas` direct pod | 1060 | 15.73 | 4.6 |
-| `qwen25-3b-maas` via MaaS gateway | 556 | 15.53 | 4.3 |
+| `granite-31-8b-accel` direct KServe ISVC | 42 | 0.71 | 95.5 |
+| `granite-31-8b-maas` direct pod | 52 | 0.64 | 106.8 |
+| `granite-31-8b-maas` via MaaS gateway | 67 | 0.67 | 110.1 |
 
-TTFT on this CPU pool is noisy enough that the ordering above means nothing —
-the direct path "won" the median here and lost it in the next table. Decode
-throughput is the stable part: 4.3–4.8 tok/s on all three paths.
+Decode throughput is identical within spread on all three paths: **the gateway
+does not slow token generation.** TTFT differences of 10–25 ms at this length
+are prefill noise, not a cost.
 
-To measure the hop instead of the noise, a dedicated A/B ran 10 paired probes
-(8 completion tokens each, so a probe is almost pure TTFT), alternating which
-path went first:
+To measure the hop rather than the noise, the harness calls the *same direct URL
+twice* per round (`pod_a`, `pod_b`) as a control, and rotates arm order.
+`max_tokens=1`, 20 rounds, 18 measured:
+
+| | TTFT median (ms) | p10 | p90 |
+|---|---|---|---|
+| `pod_a` (direct) | 28 | 22 | 38 |
+| `pod_b` (direct, same URL) | 28 | 23 | 64 |
+| gateway | 46 | 39 | 56 |
 
 | | median (ms) | min | max |
 |---|---|---|---|
-| direct pod | 524 | 358 | 644 |
-| MaaS gateway | 395 | 348 | 1031 |
-| **paired delta (gateway − direct)** | **−2** | −282 | +522 |
+| control delta `pod_b − pod_a` | **−0** | −12 | +36 |
+| **gateway delta `gw − mean(pod_a,pod_b)`** | **+19** | −45 | +36 |
 
-The paired delta is the only number that matters: **the gateway adds no TTFT
-that is distinguishable from run-to-run noise on this pool.** A ±500 ms spread
-against a ~400–1000 ms TTFT is not a measurement of a 1 ms effect; it is a
-measurement of a shared, contended CPU node.
+So the honest number is **+19 ms at the median, against a ±20–35 ms noise
+floor** — small enough that no client would notice, and not so small that "zero"
+would be truthful.
+
+The same control on the CPU model resolves nothing:
+
+| Arm | TTFT median (ms) |
+|---|---|
+| `pod_a` | 458 |
+| `pod_b` | 430 |
+| gateway | 491 |
+| control delta | −50 (−143…+310) |
+| gateway delta | +55 (−227…+272) |
+
+A 300 ms noise floor against a ~55 ms candidate effect, on a model whose TTFT is
+~450 ms because it is CPU-bound, means **this pool cannot measure the hop at
+all**. That is a statement about the CPU pool, not a claim about the gateway.
+
+Across later loops, 40/40 granite gateway chats and 20/20 qwen gateway chats
+returned 200 (granite p50 55 ms / p95 205 ms at 1 token; qwen p50 347 /
+p95 846). The one exception is an intermittent 23-byte 500 that is bounded to
+the Kuadrant wasm stage and documented in `maas-enablement-investigation.md`
+(Step 16).
 
 What this does *not* say: the gateway is cheap under load. All of this is
 single-request. Authorino, Limitador and the token counter are untested under
