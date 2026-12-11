@@ -110,11 +110,17 @@ $OC exec -n cost-aware-inference-demo <pod> -c kserve-container -- \
 | Memory | 64 GiB | 26.4 GiB | 26.4 GiB | **2.4×** |
 
 **Conclusion:** the 32-core request is not a runtime requirement — it is a
-*throughput* setting. vLLM's CPU backend sizes its thread pool from the container
-CPU limit, and the observed ceiling tracks the limit (a 2-core-limit embedding
-model plateaus at 1.1 cores; this 32-core-limit model plateaus at ~21). Cutting
-the request costs tokens/sec, not correctness. Roughly **2× throughput is being
-bought for ~21 cores of permanently-reserved capacity.**
+*throughput* setting, though not by the mechanism first assumed. vLLM's CPU
+backend does not size its thread pool from the CPU limit: on the v0.24 CPU
+image it picks **one NUMA node** worth of cores and binds the worker to them
+(`VLLM_CPU_OMP_THREADS_BIND=auto` → 23 workers on core ids 144–166, which is
+exactly NUMA node0's 24 physical cores minus one reserved). The CPU limit acts
+as a *CFS quota ceiling* on top of that binding, which is why a 4-core limit
+throttled the canary at 4002m and why the observed plateau (~21 cores) tracks
+the binding rather than the limit. Cutting the request costs tokens/sec, not
+correctness. Roughly **2× throughput is being bought for ~21 cores of
+permanently-reserved capacity.** See `cpu-pool-tuning.md` for the measurement
+that settled this.
 
 ### 3.4 How long it took to become ready
 
@@ -522,7 +528,7 @@ Checked explicitly; status per item.
 | 8 | **CPU manager policy** | `kubelet.kubernetes.io/configuration` annotation is absent; only `KubeletConfig{mountPods:500}`-style config exists (`maxPods: 500`). No static CPU-manager, so **no exclusive core pinning** | **OK, but no isolation** — vLLM competes for cores with neighbours |
 | 9 | **Kubelet reserved** | capacity 288 vs allocatable 287.5 ⇒ only 0.5 core reserved | **OK** |
 | 10 | **Pod count** | `maxPods: 500`; the node runs well under that | **OK** |
-| 11 | **Throughput collapse when reducing requests** | vLLM sizes its thread pool from the CPU limit. Lowering 32 → 16 halves tokens/sec (observed: 32-core limit ⇒ 21-core plateau; 2-core limit ⇒ 1.1-core plateau) | **Expected trade-off**, stated openly |
+| 11 | **Throughput collapse when reducing requests** | vLLM binds one CPU worker per physical core of a single NUMA node and then runs under a CFS quota. Lowering the limit below the binding starves it (observed: 4-core limit ⇒ pinned at 4002m, and the 23-thread binding otherwise ⇒ 21-core plateau) | **Expected trade-off**, stated openly |
 | 12 | **`VLLM_CPU_KVCACHE_SPACE` memory floor** | `=8` reserves 8 GB of KV cache unconditionally; it is a large part of the 26.4 / 42.0 GiB RSS | Set to `1`/`2` on the embedding models; kept at `8` for the 8B |
 | 13 | **Single node** | One node, control-plane+worker. No rescheduling target; a node drain stops every model | **Structural** |
 | 14 | **Readiness probe is `tcpSocket`** | Port 8080 opens during engine init, before weights are servable ⇒ traffic can arrive early. No liveness probe, so a wedged engine never self-heals | **Pre-existing pattern**; unchanged by this plan |

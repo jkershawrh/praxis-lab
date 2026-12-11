@@ -562,3 +562,81 @@ No Dashboard doc or app advertises MaaS: `odhdocuments` and `odhapplications` se
 2. Create a `Kuadrant` CR first (any namespace; `spec` can be empty). Verify `Authorino`/`Limitador` CRs and pods appear, and that `AuthPolicy/kv-ladder-bench/kv-ladder-gateway-authn` flips to `Enforced=True`. This is a cheap, reversible, independently verifiable step that also unblocks MaaS later.
 3. Only then set `spec.components.aigateway.modelsAsAService.managementState: Managed` on `default-dsc` (plus `aigateway.managementState: Managed`), watch `AIGatewayReady` / `ModelsAsAServiceReady` flip from `Removed`, and confirm `maas-controller` + `Gateway/maas-default-gateway` appear.
 4. Watch out: `KserveLLMInferenceServiceWideEPDependencies=False / PreConditionFailed / LeaderWorkerSet not installed` is a pre-existing gap that will bite wide-EP llm-d deployments regardless of MaaS.
+
+---
+
+# Execution log (2026-12-11, after the investigation)
+
+The investigation above is preserved unedited as the read-only record. This
+section is what actually happened once changes were allowed.
+
+## Step 1 — Kuadrant CR (done)
+
+```
+kind: Kuadrant  apiVersion: kuadrant.io/v1beta1
+metadata: {name: kuadrant, namespace: kuadrant-system}   # namespace created for it
+spec: {}
+```
+
+Result, ~60 s later, with no other change:
+
+```
+kuadrant-system  authorino/authorino      Running 1/1
+kuadrant-system  limitador/limitador      Running 1/1
+AuthPolicy kv-ladder-bench/kv-ladder-gateway-authn -> Enforced=True (reason Enforced)
+```
+
+That last line is the useful one: the policy that had been reporting
+`Enforced=False, reason=MissingResource` since the investigation is now
+enforced. Nothing else on the cluster was touched by this step, so the CR was
+the only missing piece.
+
+## Step 2 — DSC `aigateway` (done, partially ready)
+
+```
+oc patch datasciencecluster default-dsc --type=merge -p \
+  '{"spec":{"components":{"aigateway":{"managementState":"Managed",
+    "modelsAsAService":{"managementState":"Managed"}}}}}'
+```
+
+What appeared, in order:
+
+| Object | Result |
+|---|---|
+| `AIGatewayReady` condition | `False(DeploymentsNotReady)` → **`True`** within 60 s |
+| `AIGateway/default-aigateway` | created, `Ready=True`, module `1.27.3` |
+| `deploy/ai-gateway-operator` (redhat-ods-applications) | `1/1` |
+| `deploy/maas-controller` (redhat-ods-applications) | `1/1` |
+| MaaS CRDs (`maas.opendatahub.io`, `inference.opendatahub.io`) | installed, 10 CRDs |
+| namespaces `ai-tenants`, `models-as-a-service`, `redhat-ai-gateway-infra` | created |
+
+`ModelsAsAServiceReady` is still `False(NotReady)`, and it says exactly why:
+
+```
+AITenant: gateway openshift-ingress/maas-default-gateway not found: the Gateway
+must be created by a network or cluster administrator before AITenant can be
+provisioned; MaasTenantConfig: gateway openshift-ingress/maas-default-gateway not
+found: the specified Gateway must exist before enabling MaaS platform reconcile
+```
+
+So the "does the module create Kuadrant?" question from the investigation is now
+answered: **no, it does not** — it expects Kuadrant to exist (step 1 was
+required, not optional) and it expects the Gateway to exist. Both are the
+documented RHOAI sequence, not a workaround.
+
+## Still missing for a working MaaS
+
+1. **`Gateway/maas-default-gateway` in `openshift-ingress`**, with
+   `opendatahub.io/managed: "false"` and
+   `security.opendatahub.io/authorino-tls-bootstrap: "true"`. The only
+   GatewayClass on this cluster is `data-science-gateway-class` (there is no
+   `openshift-default`), and the platform gateway's TLS secret
+   (`data-science-gateway-service-tls`) carries SANs for *its own* service DNS
+   only — so a MaaS gateway needs its own certificate, not a reference to that
+   one.
+2. **A PostgreSQL instance and the `maas-db-config` secret** in
+   `redhat-ai-gateway-infra`. Per the RHOAI 3.5 MaaS docs the database is
+   **customer-provided**: `maas-api` crash-loops until it can reach one and
+   finish schema migration. This is the one piece of the stack that is *not* a
+   Red Hat component — the docs explicitly ship `scripts/setup-database.sh` only
+   as a development/POC aid.
