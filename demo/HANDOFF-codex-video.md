@@ -357,6 +357,19 @@ Production notes:
 10. If you change the demo Deployment, take a copy first; the previous agent
     left `demo/.praxis-single-backup.yaml` (gitignored, contains cluster state)
     for rollback.
+11. **`oc port-forward` to the MaaS gateway does not work with a plain
+    `localhost` URL.** Measured: a request through the tunnel with no `Host`
+    header returns **500**; the same request with
+    `Host: maas-default-gateway-data-science-gateway-class.openshift-ingress.svc`
+    returns **200**. The gateway routes on Host. A browser cannot set it, so:
+    for the demo, run the console in-cluster and never forward; for local dev,
+    forward and have the *backend* set `Host` on its outbound request (works in
+    `requests` and Node); `/etc/hosts` + a privileged 443 forward is the only
+    browser-only option and is not worth it. Forwarding `8443:443` is fine —
+    8443 is your local port; the Service exposes only 15021 and 443. If the
+    tunnel dies with `lost connection to pod`, the gateway did not crash
+    (check restarts: 0) — the SPDY stream dropped; forward to the pod name
+    instead of the Service to remove one indirection.
 
 ---
 
