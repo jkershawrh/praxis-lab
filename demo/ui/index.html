@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Praxis routing demo</title>
+<style>
+:root{color-scheme:dark;font:18px system-ui;background:#141517;color:#f5f5f5}
+body{margin:0 auto;max-width:1540px;padding:42px 4vw}h1{font-size:42px;margin:0}h2{font-size:20px;margin:0 0 16px}
+p{line-height:1.5}.muted{color:#bfc3cb}.flow{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:28px 0}
+.node,section{background:#222428;border:1px solid #4b4e55;border-radius:10px;padding:16px}
+.node.active{border-color:#79dec9;background:#163731;color:#9af0de}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}section{padding:24px;min-width:0}
+textarea,button{font:inherit;color:inherit;border:1px solid #727680;border-radius:6px;padding:10px;background:#17181a}
+textarea{box-sizing:border-box;width:100%;resize:vertical}button{cursor:pointer}button.primary{background:#b90000;border-color:#ff6969}
+button:disabled{opacity:.55;cursor:wait}.buttons{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+dl{display:grid;grid-template-columns:max-content 1fr;gap:10px 16px}dd{margin:0;overflow-wrap:anywhere}
+output{display:block;white-space:pre-wrap}ul{padding-left:24px}.answer{margin-top:18px}
+@media(max-width:800px){.grid{grid-template-columns:1fr}}
+</style>
+<main>
+<h1>Praxis model routing</h1>
+<p class="muted">One client endpoint, two inference pools</p>
+<div class="flow" aria-label="Request path">
+<span class="node">Praxis</span><span aria-hidden="true">→</span><span class="node">llm-d-sc classification</span><span aria-hidden="true">→</span><span class="node">MaaS access and quota</span><span aria-hidden="true">→</span><span class="node" id="cpu">CPU</span><span class="node" id="accelerator">Intel accelerator</span>
+</div>
+<div class="grid">
+<section>
+<h2>Request</h2>
+<form id="request">
+<label for="prompt">Prompt</label>
+<div class="buttons"><button type="button" id="simple">Simple example</button><button type="button" id="complex">Complex example</button></div>
+<textarea id="prompt" rows="4" maxlength="2000" required>What is the capital of Portugal?</textarea>
+<p class="muted">Client model: <code>spike-client</code></p>
+<button class="primary" id="run">Run request</button>
+</form>
+</section>
+<section>
+<h2>Routing evidence</h2>
+<dl>
+<dt>Classifier label</dt><dd id="label">—</dd>
+<dt>Praxis selected</dt><dd id="selected">—</dd>
+<dt>Model that answered</dt><dd id="answered">—</dd>
+<dt>Inference pool</dt><dd id="pool">—</dd>
+<dt>HTTP result</dt><dd id="http">—</dd>
+</dl>
+<ul id="scores" aria-label="Ranked classifier scores"></ul>
+<p class="muted">The console queries the classifier separately with the same prompt. Praxis runs its own classification.</p>
+</section>
+</div>
+<section class="answer"><h2>Model response</h2><output id="answer" aria-live="polite">Run an example to see the response.</output></section>
+</main>
+<script>
+const byId = id => document.getElementById(id);
+const examples = {
+  simple: 'What is the capital of Portugal?',
+  complex: 'Design a microservices architecture for an online store with inventory, orders and payments.'
+};
+for (const [id, prompt] of Object.entries(examples)) {
+  byId(id).onclick = () => { byId('prompt').value = prompt; };
+}
+byId('request').onsubmit = async event => {
+  event.preventDefault();
+  byId('run').disabled = true;
+  for (const id of ['label','selected','answered','pool','http']) byId(id).textContent = '—';
+  for (const id of ['cpu','accelerator']) byId(id).classList.remove('active');
+  byId('scores').replaceChildren();
+  byId('answer').textContent = 'Waiting for Praxis…';
+  try {
+    const response = await fetch('/api/run', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({prompt: byId('prompt').value})
+    });
+    if (!response.ok) throw new Error('Console request failed');
+    const result = await response.json();
+    for (const id of ['label','selected','answered','pool']) {
+      byId(id).textContent = result[id] ?? 'Unavailable';
+    }
+    byId('http').textContent = result.status ? `HTTP ${result.status}${result.elapsed === null ? '' : ` · ${result.elapsed} ms`}` : 'Gateway unavailable';
+    for (const entry of result.ranked) {
+      const item = document.createElement('li');
+      item.textContent = `${entry.label} · ${Number(entry.score).toFixed(3)}`;
+      byId('scores').append(item);
+    }
+    if (result.pool === 'CPU') byId('cpu').classList.add('active');
+    if (result.pool === 'Intel accelerator') byId('accelerator').classList.add('active');
+    byId('answer').textContent = result.consistent === false
+      ? 'The classifier, gateway selection, and answering model disagree.'
+      : (result.answer ?? 'No model response was returned.');
+  } catch {
+    byId('answer').textContent = 'The console could not complete the request.';
+  } finally {
+    byId('run').disabled = false;
+  }
+};
+</script>
+</html>
