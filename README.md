@@ -4,6 +4,12 @@ Praxis gives application teams one consistent way to call approved AI models whi
 
 Use this repository to evaluate a customer pattern: applications integrate once with an internal AI gateway, and the organization can change the model service behind that gateway without rewriting every application.
 
+## Watch the Praxis routing demo
+
+https://github.com/user-attachments/assets/17d8af4e-b1de-4369-9bce-e40120ae0f99
+
+[Download the video (MP4)](docs/media/praxis-model-routing.mp4) · [English captions (WebVTT)](docs/media/praxis-model-routing.vtt) · [Run the demo console](demo/ui/README.md)
+
 ## Contents
 
 - [Customer problem](#customer-problem)
