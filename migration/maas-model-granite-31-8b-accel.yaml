@@ -34,12 +34,15 @@
 # probes for (`--enable-ssl-refresh`, `--disable-access-log-for-endpoints`,
 # `--shutdown-timeout`) are all present. Verified by exec before writing this.
 #
-# One caveat that is not ours to fix: each model's HTTPRoute also includes a
-# rule for bare `/v1/chat/completions` selected by an `X-Gateway-Model-Name`
-# header, and that rule never matches — it returns 404 even though Envoy's route
-# table contains it (measured; see `maas-enablement-investigation.md`, Step 13).
-# Clients must therefore use the per-model prefix,
-# `/ai-models/<model>/v1/chat/completions`, which is what `base_url` should be.
+# One caveat about the routes KServe generates. Each model's HTTPRoute also
+# includes a rule for bare `/v1/chat/completions` selected by an
+# `X-Gateway-Model-Name` header — but the pre-processing ext_proc rewrites
+# that header from the request body's `model` field, so a short id
+# (`granite-31-8b-maas`) matches no route and returns 404. Use the per-model
+# prefix, `/ai-models/<model>/v1/chat/completions`, as `base_url`; the root
+# only routes when the body carries the fully-qualified
+# `publishers/<ns>/models/<name>` id. Measured, with the log evidence, in
+# `maas-enablement-investigation.md` Step 13.
 apiVersion: serving.kserve.io/v1alpha2
 kind: LLMInferenceService
 metadata:

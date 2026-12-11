@@ -141,15 +141,57 @@ p95 846). The one exception is an intermittent 23-byte 500 that is bounded to
 the Kuadrant wasm stage and documented in `maas-enablement-investigation.md`
 (Step 16).
 
-What this does *not* say: the gateway is cheap under load. All of this is
-single-request. Authorino, Limitador and the token counter are untested under
-concurrency, and Limitador's own CPU limit is the same kind of thing that kept
-the Kuadrant operator crash-looping (see `maas-enablement-investigation.md`).
+## Concurrency: throughput above one request
 
+Everything above is single-stream. The other half of the question is what the
+pool does when requests arrive together, and that is answerable without a load
+generator: the MaaS onboarding runs `--max-num-seqs=16`, so 16 is the ceiling a
+single replica can serve at once.
 
+`concurrency-sweep.py` (in this directory, stdlib only) fires 32 requests at a
+fixed concurrency against the MaaS gateway — `granite-31-8b-maas`, 32 generated
+tokens each, `temperature=0` — from the same idle in-cluster client, and reports
+wall time and per-request latency:
 
-- **No concurrency.** One request at a time. Nothing here predicts throughput
-  under load, batching behaviour, or where the accelerator pool saturates.
+| Concurrency | Wall (s) | Requests | Errors | p50 (ms) | p95 (ms) | Aggregate tok/s |
+|---|---|---|---|---|---|---|
+| 1 | 12.04 | 32 | 0 | 345 | 677 | 77 |
+| 2 | 6.91 | 32 | 0 | 360 | 886 | 134 |
+| 4 | 3.22 | 32 | 0 | 397 | 434 | 288 |
+| 8 | 2.33 | 32 | 0 | 436 | 1051 | 398 |
+| 16 | 1.25 | 32 | 0 | 638 | 676 | **742** |
+
+Three things follow, one of them a caveat:
+
+- **Throughput scales close to linearly up to the batch limit.** 742 tok/s at 16
+  concurrent against 77 at 1 is **9.6x**. That is continuous batching doing its
+  job, and it is the number a single-stream CPU measurement cannot show.
+- **Per-request latency pays for it.** p50 rises 345 → 638 ms (1.8x) as requests
+  queue for a slot — the ordinary throughput/latency trade, and small enough
+  that a 16-wide deployment still answers in well under a second at the median.
+- **No errors at any level.** The Kuadrant stack (auth, API-key validation,
+  metering) survived every concurrency the pool can generate, which is real
+  evidence against "the gateway only works at one request at a time".
+
+The p95 column is the 31st of 32 samples, so it is near-max and visibly noisy
+(1051 ms at conc 8, 676 ms at conc 16); the medians are the stable numbers. This
+is also a **short burst**, not a soak: single replica, single model, 32 requests
+per level, nothing above 16 concurrent. A second replica would be needed to go
+higher, and the node is at 97% CPU-requested, so that is a scheduling question
+before it is a benchmark.
+
+What this does *not* say: that the gateway is free. The sweep covers throughput
+for one model under one burst; Authorino, Limitador and the token counter are
+still unmeasured as *bottlenecks*, and Limitador's own CPU limit is the same kind
+of thing that kept the Kuadrant operator crash-looping (see
+`maas-enablement-investigation.md`).
+
+## What it does not show
+
+- **No sustained load, and no mixed-model concurrency.** The sweep above is a
+  32-request burst per level, one model, one replica. No soak, nothing above 16
+  concurrent (`max-num-seqs`), and no traffic split across the two pools, so
+  Authorino/Limitador are not ruled out as bottlenecks under real traffic.
 - **No long prompts.** One short prompt only; prefill cost at realistic context
   lengths is unmeasured.
 - **No quality judgement.** These are timings, not evaluations.

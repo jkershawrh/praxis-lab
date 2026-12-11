@@ -1048,7 +1048,8 @@ client:
 | `POST /ai-models/<model>/v1/chat/completions`, short model id | **200** |
 | `POST /ai-models/<model>/v1/chat/completions`, `publishers/…` id | **200** |
 | `POST /ai-models/<model>/v1/chat/completions` + routing header | **200** |
-| `POST /v1/chat/completions` (root) + routing header | **404** |
+| `POST /v1/chat/completions` (root) + routing header, short id | **404** |
+| `POST /v1/chat/completions` (root), **fully-qualified** model id | **200** |
 
 So the contract is:
 
@@ -1056,58 +1057,68 @@ So the contract is:
 base_url = https://<gateway>/ai-models/<model>     # e.g. …/ai-models/granite-31-8b-maas
 ```
 
-and the `model` field in the body is **not** used for routing or authorisation —
-the path is. Either id (`granite-31-8b-maas` or
-`publishers/ai-models/models/granite-31-8b-maas`) is accepted in the body.
-
 A detail worth knowing when reading `oc get`: the `LLMInferenceService`
 advertises **three** addresses, root first, and only the middle one works as a
-chat `base_url` —
+generic chat `base_url` —
 
 ```
-https://<gw>/                                                # 404 on /v1/chat/completions
+https://<gw>/                                                # 200 only with a fully-qualified body model
 https://<gw>/ai-models/granite-31-8b-maas                    # 200
 https://<gw>/publishers/ai-models/models/granite-31-8b-maas   # 403 (policy keys on publishers/ai-models)
 ```
 
 while `MaaSModelRef.status.endpoint` and `GET /v1/models`'s `url` show only the
-root. `oc get llmisvc` happens to print the working one, which is why the
-mismatch is easy to miss.
+root. `oc get llmisvc` prints the working one, which is why the mismatch is easy
+to miss.
 
 The 403 on the publisher-prefixed path is worth reading precisely: the request
 *routed* and the subscription rejected it, because the policy's model key is
 derived from the path's publisher namespace (`publishers/ai-models`) rather than
 the model. It is a policy-scoping mismatch, not a missing route.
 
-### The bare-path anomaly, and what bounds it
+### The bare-path 404 is the body-model header rewriting itself
 
-KServe also generates, per model, a rule matching `Exact /v1/chat/completions`
-plus an `X-Gateway-Model-Name: publishers/<ns>/models/<model>` header, and a
-catch-all `PathPrefix /` with the same header. Those rules are **present in the
-live Envoy route table** — verified in the config dump, with the exact header
-values — and yet a request carrying exactly that header gets
-`404 NR route_not_found` from the router, for `/v1/chat/completions`,
-`/v1/chat/completions/`, `/v1/messages`, and `/zzz` alike. Lower-case header
-name, HTTP/1.1 and HTTP/2: all 404.
+This was recorded in an earlier draft as "KServe generates header routes that
+never match". That was wrong, and the way it was wrong is worth keeping, because
+it is the kind of trap a short-id test creates.
 
-A control rules out "this gateway cannot match on that header". A throwaway
-HTTPRoute on the same gateway, with `X-Probe-Header` and with
-`X-Gateway-Model-Name` at the identical value, behaves exactly as a header rule
-should:
+The chain, from the pre-processing ext_proc's own logs
+(`payload-pre-processing`, `bodyfieldtoheader/body_field_to_header.go` and the
+`model-provider-resolver` plugin):
 
-| Probe route request | Result |
-|---|---|
-| `/probe-upper` + header present | 401 (route matched, then Kuadrant rejected) |
-| `/probe-upper` + header absent | 404 |
-| `/probe-model-header` + real model id | 401 |
-| `/probe-model-header` + `bogus` | 404 |
+```
+{"msg":"parsed field from body","field":"model","value":"granite-31-8b-maas"}
+{"msg":"received incoming request","path":"/v1/chat/completions"}
+```
 
-Header matching works; the failure is specific to the KServe-generated rules.
-The probe route was deleted afterwards. The mechanism is **not** established —
-what is established is that the route entries exist, the header arrives (the
-probe proves the header influences route selection), and the per-model prefix is
-the only path that works. Treat bare-path routing as broken on 3.5.5 rather than
-"ambiguous with two models": it 404'd with one model onboarded too.
+The ext_proc reads `model` out of the JSON body and sets
+`X-Gateway-Model-Name` from it **verbatim**, replacing whatever the client sent.
+That ext_proc stage runs before the router in the filter chain, so Envoy selects
+the route on the rewritten value. The route table only contains
+`publishers/<ns>/models/<model>`, so:
+
+| Body `model` | Header after the filter | Result |
+|---|---|---|
+| `granite-31-8b-maas` (short) | `granite-31-8b-maas` | no route → **404 NR** |
+| `publishers/ai-models/models/granite-31-8b-maas` | same | route → **200** |
+| absent | client's header preserved | whatever the client's header matches |
+| empty body / GET | client's header preserved | matches normally |
+
+That explains every observation, including the ones that looked contradictory:
+a request *with* a header 404'd when its body carried a short id, and a request
+*without* a body routed fine. The throwaway HTTPRoute control was correct but
+probe-only: its requests had no `model` field in the body, so the header was
+never overwritten. The probe route has been deleted.
+
+Consequence for clients: use the per-model path, because a stock OpenAI client
+sends the short id in the body and would get a 404 on the root. The root *does*
+work if the body model is the fully-qualified publisher id — verified 200 on
+both onboarded models — but no ordinary SDK does that by default.
+
+A second, useful fact from the same logs: the resolver rewrites the body's
+`model` back to the short name before it reaches the backend
+(`LLMISvc BBR: rewrote body model field original=publishers/… rewritten=<short>`),
+which is why the response echoes `served=granite-31-8b-maas` either way.
 
 ## Step 14 — the gateway hop, re-measured with a control
 
@@ -1209,6 +1220,32 @@ errors, no Authorino errors at those timestamps, and 60 later requests were
 clean, so it is intermittent rather than a steady misconfiguration. It is
 recorded as an open defect with a bounded location, not fixed.
 
+### The 200 ms theory is dead, and load is the wrong axis
+
+The failure latencies (207–234 ms) sit suspiciously just over Envoy's *default*
+`ext_proc` `message_timeout` of 200 ms, which makes an Envoy timeout the obvious
+suspect. The live config rules it out: both IPP filters set
+`message_timeout: 300s` with `grpc_service.timeout: 300s`
+(`ipp-pre` also has `failure_mode_allow: true`), and the third ext_proc filter
+sets 1000s. Envoy is not giving up at 200 ms.
+
+Load is also the wrong axis:
+
+- **0 failures in 200 sequential gateway requests** (p50 52 ms, p95 137 ms,
+  max 358 ms), and 0 errors across the concurrency sweep up to 16 wide
+  (see `latency-baseline.md`).
+- Every observed 500 came from a window of *sparse* requests with idle gaps
+  between them.
+
+So the shape is "something whose first call after an idle period fails", not
+"something that fails under pressure". The `maas-api` error
+(`lookup maas-db…: operation was canceled`) carries Go's resolver-error prefix
+(`lookup`), so the failing step is a **DNS lookup**, not the SQL query itself.
+That points at the cold-start of the shim's metadata path — connection
+re-establishment or a cert/token refresh more than the database — and it is a
+hypothesis, not a finding: it has not been reproduced deliberately, and the
+defect stays open.
+
 ## What part 3 corrects in the earlier record
 
 - **"Only one model is MaaS-onboarded."** No longer true: two are, one per pool.
@@ -1221,13 +1258,23 @@ recorded as an open defect with a bounded location, not fixed.
 
 ## What is still not true (part 3)
 
-- **Bare `/v1/chat/completions` + `X-Gateway-Model-Name` does not work**, even
-  though the route exists in Envoy. Cause unknown; per-model paths work.
+- **The bare `/v1/chat/completions` path only routes when the body `model` is
+  the fully-qualified publisher id**, because the pre-processing ext_proc
+  overwrites `X-Gateway-Model-Name` from the body and a short id matches no
+  route. That is why a stock OpenAI client must use the per-model path.
 - **A second accelerator workload is the price of MaaS onboarding.** MaaS cannot
   reference the plain-KServing pool, and converting it was declined.
-- **The intermittent 500 is bounded but not fixed.**
-- **Still no concurrency or load test**, and the Authorino/Limitador CPU limits
-  are untested as a bottleneck.
+- **The intermittent 500 is bounded but not fixed** — and it does not reproduce
+  under load (0/200 sequential, 0 errors to 16 concurrent), so it is an
+  idle-path defect, not a capacity one.
+- **Concurrency is measured only as a short burst.** 32 requests at
+  1/2/4/8/16 wide, one model, one replica: 0 errors, 742 tok/s at 16 concurrent
+  vs 77 at 1. There is no soak, nothing above 16 (`max-num-seqs`), no
+  mixed-model traffic, and Authorino/Limitador are not ruled out as bottlenecks
+  under real traffic.
 - **The MaaS subscription model list is duplicated across two subscription
   objects**; adding a model means editing `maas-access-and-quota.yaml`, not just
   the model file.
+- **A client-supplied `X-Gateway-Model-Name` is not honoured when the body has a
+  `model` field.** It is overwritten. Any client that tries to select a model by
+  header alone, with a normal chat body, silently loses its selection.

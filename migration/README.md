@@ -257,11 +257,13 @@ base_url = https://<gateway>/ai-models/<model>       # /ai-models/granite-31-8b-
 ```
 
 The `url` that `/v1/models` advertises is the gateway **root**, and the root
-returns 404 for chat completions; `/publishers/...` paths route but the
+returns 404 for a normal chat request; `/publishers/...` paths route but the
 subscription rejects them with 403. (`oc get llmisvc` prints the *working*
-address, which makes the mismatch easy to miss.) The model id in the request
-body is not used for routing — the path is. Full 6-case matrix in
-`maas-enablement-investigation.md` (Step 13).
+address, which makes the mismatch easy to miss.) The reason the root 404s is
+that the pre-processing stage copies the body's `model` verbatim into the
+routing header and a short id matches no route — so the root only works if the
+body carries the fully-qualified `publishers/<ns>/models/<name>` id. Full matrix
+and mechanism in `maas-enablement-investigation.md` (Step 13).
 
 Proven: 401 with no credentials, 200 with an OpenShift token, 200 with an API
 key, and **429 on the third request** against a 120 tok/1m subscription on the
