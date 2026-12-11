@@ -11,3 +11,6 @@ node_modules/
 www/
 
 .work/
+
+# Demo-side rollback copy of a live Deployment; contains cluster state, never commit.
+demo/.praxis-single-backup.yaml

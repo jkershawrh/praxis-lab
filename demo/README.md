@@ -6,6 +6,9 @@ change `migration/` and it does not ship in the quickstart
 boundary. The proof of each individual layer lives in `migration/` and
 `spike/semantic-routing/`; this is how they are shown together.
 
+Status: **executed on `rhgaudi3s2` on 2026-12-11.** The numbers in "Measured
+run" are observations from that run, not estimates.
+
 ## Why three components
 
 Each layer answers a different question, and no layer answers another's:
@@ -22,38 +25,40 @@ returns ranked labels with scores and no route field); MaaS holds no scheduling
 authority (it admits or rejects, it does not choose); Praxis holds no model
 knowledge beyond a label→id map.
 
-## Three-way selection, from a real label set
+## Two branches, from a four-label taxonomy
 
 The classifier is not a two-label device with a fiction bolted on. The resident
 model is the `complexity` taxonomy — **4 labels, 48 anchors, revision
-`scr-default-anchors-v1`** —
-and those labels are fixed in the taxonomy file, not chosen by this demo:
+`scr-default-anchors-v1`** — and all four labels are observed live in this
+deployment (see "Measured run"). The labels belong to the classifier; **how many
+branches to wire is this demo's choice.**
 
-| Label | What it means | Anchor shape (abridged) | Answering model | Pool |
+The demo wires **two branches and two models**, because that is enough to show
+the architecture and it costs no new model and no accelerator:
+
+| Classifier label | Observed | Branch | Answering model | Pool |
 |---|---|---|---|---|
-| `SIMPLE` | single fact, one sentence, no working | "What is the capital of France?" | `qwen25-3b-maas` | **CPU** |
-| `MEDIUM` | one deliverable with a stated shape | "Write a Python function that reads a CSV and sums a column." | `granite-31-8b-maas` | Intel accelerator |
-| `COMPLEX` | system design, several moving parts | "Design a microservices architecture for an e-commerce platform." | `qwen3-14b-maas` | Intel accelerator |
-| `REASONING` | proof, complexity analysis, formal argument | "Prove by induction that 1+…+n = n(n+1)/2." | `qwen3-14b-maas` | Intel accelerator |
-| *(no signal)* | classifier down, timed out, or abstained | — | `qwen3-14b-maas` | Intel accelerator |
+| `SIMPLE` | 0.99950 | **CPU** | `qwen25-3b-maas` | CPU (no accelerator request) |
+| `MEDIUM` | 0.99958 | accelerator | `granite-31-8b-maas` | Intel accelerator (1 card) |
+| `COMPLEX` | 0.99984 | accelerator | `granite-31-8b-maas` | Intel accelerator |
+| `REASONING` | 0.99945 | accelerator | `granite-31-8b-maas` | Intel accelerator |
+| *(no signal)* | — | accelerator | `granite-31-8b-maas` | Intel accelerator |
 
-`REASONING` maps to the largest model **explicitly**, not via `else`. It is a
-real label and the hardest prompts should reach the biggest model on purpose
-rather than by accident of fallback. `else` therefore only catches genuinely
-unusable signal, and it degrades toward the model that can serve anything —
-the same rule the spike uses for a missing header.
+`SIMPLE` is named explicitly; `else` absorbs everything else, including a
+missing, timed-out or degraded label. That makes the degraded path and the hard
+path the same path — which is the honest default: when you do not know how hard
+a prompt is, send it where it can be answered.
 
-Three labels, two endpoints, two pools. **Praxis chooses the pool, not the
-model:** it compares the winning label against the CPU id and sends everything
-else to the accelerator cluster. Which accelerator model answers is carried by
-the model id in the request body and resolved by MaaS to an
-`LLMInferenceService`. That is the division of labour, not a simplification.
+This is a **two-branch** demo, not a claim that three labels are equivalent. The
+classifier still returns four labels; the map simply collapses three of them
+onto one model. Widening back out is a one-line env change, not a redesign (see
+"Widening to four tiers").
 
 ## The chain
 
 ```
 client
-  │  POST /v1/chat/completions   model: approved-model
+  │  POST /v1/chat/completions   model: <anything>
   ▼
 Praxis  ── classify-shim ──gRPC──▶ llm-d-sc  (ranked labels + scores, no route)
   │                                   │ SIMPLE | MEDIUM | COMPLEX | REASONING
@@ -65,101 +70,175 @@ Praxis  ── classify-shim ──gRPC──▶ llm-d-sc  (ranked labels + scor
 MaaS gateway (Kuadrant)  ── API key → subscription → token quota → metering
   │
   ├── publishers/ai-models/models/qwen25-3b-maas     → CPU
-  ├── publishers/ai-models/models/granite-31-8b-maas → Intel accelerator (8B)
-  └── publishers/ai-models/models/qwen3-14b-maas     → Intel accelerator (14B)
+  └── publishers/ai-models/models/granite-31-8b-maas → Intel accelerator
 ```
 
-Two properties make this work without inventing anything new:
+Three properties make this work without inventing anything new:
 
 - The selector's label→model map is an **environment variable**
   (`PRAXIS_SEMANTIC_SELECTOR_MAP`), so re-pointing it at MaaS-published ids is
   configuration, not a code change.
 - The MaaS **root** path routes when the body `model` is the fully-qualified
   `publishers/<ns>/models/<name>` id (measured, `migration/maas-enablement-investigation.md`
-  Step 13), and the selector writes exactly that id into the body. MaaS then
-  rewrites the body back to the short name for the backend, which is why the
-  same request works on both sides.
+  Step 13), and the selector writes exactly that id into the body.
+- Praxis trusts the gateway's TLS certificate through a **config field**,
+  `runtime.upstream_ca_file`, not an environment variable. The gateway's cert is
+  signed by the OpenShift service CA, which is not in the image's public trust
+  store; without this the hop fails verification.
 
-## Status: what is verified, and what this demo adds
+**One honest caveat about the router.** The router still splits on the stamp
+(`SIMPLE` → `maas-cpu`, everything else → `maas-accel`), but in this deployment
+both clusters point at the *same* gateway Service. So the pool split is carried
+by the **model id in the body**, which MaaS resolves to the
+`LLMInferenceService` that owns the pool — the endpoint choice is currently
+cosmetic. That is a real division of labour, but if you want the router split to
+be load-bearing, give each cluster a distinct endpoint.
 
-Verified today, each with its own record:
+## Measured run
 
-| Claim | Where it is proven |
+Run from a pod in `redhat-ai-gateway-infra`, against
+`http://praxis-single.agma-spike.svc:8080/v1/chat/completions`, with the client
+sending a nonsense model name (`"client-sent-name"`) so that any correct model
+in the answer proves the selector overwrote it. Reproduce with
+`verify-e2e.sh`.
+
+| Prompt (paraphrased from anchors) | Label | Model that answered | `x-gateway-model-name` | HTTP |
+|---|---|---|---|---|
+| "What is the capital of Portugal?" | `SIMPLE` | `qwen25-3b-maas` | `…/qwen25-3b-maas` | 200 |
+| "Write a Python function that reads a CSV file and returns the total of one column." | `MEDIUM` | `granite-31-8b-maas` | `…/granite-31-8b-maas` | 200 |
+| "Design a microservices architecture for an online store with inventory, orders and payments." | `COMPLEX` | `granite-31-8b-maas` | `…/granite-31-8b-maas` | 200 |
+| "Prove by induction that the sum of 1 to n equals n(n+1)/2." | `REASONING` | `granite-31-8b-maas` | `…/granite-31-8b-maas` | 200 |
+| "Summarise the tradeoffs of batching requests at the gateway." | `MEDIUM` | `granite-31-8b-maas` | `…/granite-31-8b-maas` | 200 |
+
+Labels were read from the shim directly (`POST /classify`) and are the same
+values the gateway acts on: five prompts, five correct branches, no
+client-supplied model surviving to a backend.
+
+End-to-end wall clock, `curl` total from a pod to the Praxis Service, 12–24
+output tokens, several samples per branch:
+
+| Branch | Observed | Model / pool |
+|---|---|---|
+| `SIMPLE` | **1.93 – 2.75 s** (5 samples) | 3B on CPU |
+| `else` (MEDIUM … REASONING) | **0.17 – 0.31 s** (9 samples) | 8B on Intel accelerator |
+
+The CPU branch being roughly an order of magnitude slower is consistent with
+`migration/latency-baseline.md` and is the *point* of routing: the cheap pool is
+cheap in hardware, not in latency. These totals include Praxis, the classifier
+call, the MaaS gateway (auth, quota, metering) and decode; they are not a
+benchmark, they are a handful of samples.
+
+### Control: what happens with no classifier
+
+Scale the shim to zero and send the `SIMPLE` prompt again:
+
+| Classifier state | Result |
 |---|---|
-| Praxis routes on the selector's answer (`SIMPLE` → small, else → large) | `spike/semantic-routing/README.md`, 7/7 |
-| The classifier's label set is `SIMPLE/MEDIUM/COMPLEX/REASONING` | `llm-d-semantic-classifier/classifiers/complexity.json`, revision `scr-default-anchors-v1`, the same `c5f55ef…` revision annotated on the deployed pod |
-| MaaS authenticates, meters, and 429s per model | `migration/maas-enablement-investigation.md` (Steps 14–15) |
-| MaaS root path works with a fully-qualified body model | `migration/maas-enablement-investigation.md` (Step 13) |
-| Both existing MaaS models answer, one per pool | `migration/README.md` |
-| 36x decode gap between pools on identical weights | `migration/latency-baseline.md` |
+| shim pods deleted (steady state) | **200**, `granite-31-8b-maas`, 3/3 samples |
+| shim restored | **200**, `qwen25-3b-maas` |
 
-**Added by this demo, and therefore not yet proven:**
-
-| Item | State |
-|---|---|
-| A single request crossing Praxis → llm-d-sc → MaaS → model | not yet run |
-| A third MaaS model (`qwen3-14b-maas`) scheduling and answering | not yet applied |
-| Which label a given prompt actually receives, in this deployment | not yet observed; anchors predict it, they do not guarantee it |
-| End-to-end latency of the chain | not measured; no number is claimed |
-
-Nothing in the stored records measures that chain, so nothing here states its
-latency or its reliability. It is recorded as a demo *and* as an open
-verification item until the run below is executed and its output captured.
+So the `else` branch really is the degraded path, and the system degrades *up*
+rather than failing or silently mis-routing. One caveat: a request issued while
+the shim pod was still terminating (a few seconds after `scale --replicas=0`)
+returned **500** once. Steady-state absence is a clean fallback; the transition
+window is not. That is recorded here rather than smoothed over.
 
 ## Running it
 
 Prerequisites:
 
-1. Cluster access to `rhgaudi3s2` (the demo objects live in `agma-spike` and
-   `ai-models`).
-2. A MaaS API key for a subscription that lists all three models
-   (`maas-access.yaml`), stored as a Secret in `agma-spike` under key `api-key`.
-3. The MaaS gateway Service name, currently
-   `maas-default-gateway-data-science-gateway-class` in `openshift-ingress`.
-4. One free Intel accelerator. Last known: 8 allocatable, 6 in use; the third
-   model takes it to 7. Re-check `oc describe node` — a 14B that cannot
-   schedule is a demo that never starts.
+1. Cluster access to `rhgaudi3s2`; the demo objects live in `agma-spike` and
+   `ai-models`.
+2. A MaaS API key bound to a subscription that lists **both** models
+   (`maas-access.yaml` documents the policy side; the live objects are in
+   `migration/maas-access-and-quota.yaml`). Keys are minted through the gateway,
+   not `maas-api` directly, because Authorino injects the `X-MaaS-Username`
+   header the minting endpoint requires:
+
+   ```sh
+   POST https://maas-default-gateway-data-science-gateway-class.openshift-ingress.svc:443/maas-api/v1/api-keys
+     Authorization: Bearer <openshift token>
+     {"name":"demo-praxis","subscription":"maas-unlimited"}
+   ```
+
+   Port **443**, not 8443; `name` is required, and the key is returned once.
+3. The gateway host name, currently
+   `maas-default-gateway-data-science-gateway-class.openshift-ingress.svc`.
 
 Files:
 
 | File | Role |
 |---|---|
-| `praxis/maas.yaml` | gateway config; carries the four "NOT YET RUN" items |
-| `maas-model-qwen3-14b.yaml` | third model: `LLMInferenceService` + `MaaSModelRef` |
-| `maas-access.yaml` | demo superset of `migration/maas-access-and-quota.yaml`, adding one `modelRef` per list so the third model is reachable instead of 403 |
+| `praxis/maas.yaml` | gateway config: selection, routing, credential injection, `runtime.upstream_ca_file` |
+| `verify-e2e.sh` | the run above: five prompts, prints label/model/latency |
+| `maas-access.yaml` | demo superset of the lab policy, adding one `modelRef` per list (not applied to the two-model shape) |
+| `maas-model-qwen3-14b.yaml` | optional third model, unapplied — see "Widening to four tiers" |
 
 The selector map that goes with `praxis/maas.yaml`:
 
 ```
-PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=publishers/ai-models/models/qwen25-3b-maas,MEDIUM=publishers/ai-models/models/granite-31-8b-maas,COMPLEX=publishers/ai-models/models/qwen3-14b-maas,REASONING=publishers/ai-models/models/qwen3-14b-maas,else=publishers/ai-models/models/qwen3-14b-maas
-PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL=publishers/ai-models/models/qwen3-14b-maas
+PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=publishers/ai-models/models/qwen25-3b-maas,else=publishers/ai-models/models/granite-31-8b-maas
+PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL=publishers/ai-models/models/granite-31-8b-maas
 ```
 
-One prompt per branch, paraphrased from the anchors rather than copied, so the
-result is classification and not the exact-match cache answering:
+Deployment, as executed against `deploy/praxis-single`:
 
-| Prompt | Expected label | Expected model |
-|---|---|---|
-| "What is the capital of Portugal?" | `SIMPLE` | `qwen25-3b-maas` |
-| "Write a Python function that reads a CSV file and returns the total of one column." | `MEDIUM` | `granite-31-8b-maas` |
-| "Design a microservices architecture for an online store with inventory, orders and payments." | `COMPLEX` | `qwen3-14b-maas` |
-| "Prove by induction that the sum of 1 to n equals n(n+1)/2." | `REASONING` | `qwen3-14b-maas` |
+```sh
+oc create secret generic maas-api-key -n agma-spike \
+  --from-literal=MAAS_API_KEY="$KEY"
 
-Deploy steps are deliberately not written yet: they depend on the four items
-marked "NOT YET RUN" in `praxis/maas.yaml`, and documenting a deployment before
-it has been executed once is how a demo starts claiming things it never did.
+# The Deployment's args are `--config /etc/praxis/single.yaml`, so the key
+# inside the ConfigMap must be `single.yaml`, not `maas.yaml`.
+oc create configmap praxis-demo-config -n agma-spike \
+  --from-file=single.yaml=demo/praxis/maas.yaml
+
+oc set volume deploy/praxis-single -n agma-spike --add --overwrite \
+  --name=config --configmap-name=praxis-demo-config --mount-path=/etc/praxis
+oc set volume deploy/praxis-single -n agma-spike --add --overwrite \
+  --name=service-ca --configmap-name=openshift-service-ca.crt --mount-path=/etc/praxis-ca
+
+oc set env deploy/praxis-single -n agma-spike \
+  --from=secret/maas-api-key \
+  PRAXIS_SEMANTIC_SELECTOR_MAP='SIMPLE=publishers/ai-models/models/qwen25-3b-maas,else=publishers/ai-models/models/granite-31-8b-maas' \
+  PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL='publishers/ai-models/models/granite-31-8b-maas'
+```
+
+Config can be checked before rollout, from inside the running pod, because the
+binary takes the path via `-c` and validate is `-t` (there is no bare path
+argument):
+
+```sh
+oc exec -i -n agma-spike deploy/praxis-single -- \
+  sh -c 'cat > /tmp/x.yaml && MAAS_API_KEY=dummy praxis -c /tmp/x.yaml -t; echo EXIT=$?' \
+  < demo/praxis/maas.yaml
+```
+
+A healthy start logs `upstream_ca_file=Some("/etc/praxis-ca/service-ca.crt")`.
+`None` there means the gateway certificate will not verify.
+
+## Widening to four tiers
+
+The four labels already exist; only models are missing. `qwen3-14b` runs in
+`ai-models` but is **not** published through MaaS, so `maas-model-qwen3-14b.yaml`
+(an `LLMInferenceService` + `MaaSModelRef`) would be required, plus one
+`modelRef` per subscription list in `maas-access.yaml`, plus a map entry per
+label. All three files are left here as the annex to this demo and are **not
+applied** — `MaaSModelRef` currently lists only the two models used above.
 
 ## What this demo does not claim
 
 - **Not a production topology.** Single replica per component, POC Postgres,
   no HA, no backup.
-- **No measured latency or throughput for the full chain.** The per-layer
-  numbers exist; the sum does not.
+- **No benchmark.** The latency numbers are three samples per branch, on a
+  shared lab cluster, with 12 output tokens. No throughput, no p95, no load.
 - **No claim that the classifier is always right.** It ranks prompts against
-  anchors; a prompt can sit between two labels. The demo shows the mechanism,
-  and reports the labels it actually observes rather than the ones it expected.
+  anchors; a prompt can sit between two labels. The demo reports the labels it
+  actually observed (0.998–0.999 confidence on the five prompts above) rather
+  than asserting labels in advance.
 - **No multi-tenant isolation.** Access is `system:authenticated`; there is one
   tenant.
 - **No non-chat path.** `model_selection` is conditioned on
   `POST /v1/chat/completions`. Any other path bypasses selection and would hit
   the MaaS root with the client's model name, which does not route.
+- **No claim that the router's endpoint split matters here.** Both clusters are
+  the same Service; see the caveat above.

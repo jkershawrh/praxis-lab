@@ -1,51 +1,38 @@
 # Demo gateway config: Praxis selects, MaaS admits, pools compute.
 #
-# This is `spike/semantic-routing/praxis/single.yaml` with two changes:
+# Two branches, two models, two pools -- deliberately. The classifier emits four
+# labels (SIMPLE, MEDIUM, COMPLEX, REASONING, all observed live at ~0.999
+# confidence), but a demo that makes one point does not need four tiers:
 #
-#   1. The selector's label->model map (an env var, not this file) now emits
-#      MaaS-published ids, and it has three real branches plus a fallback:
+#   SIMPLE        -> qwen25-3b-maas      CPU pool          cheap, always on
+#   everything else -> granite-31-8b-maas Intel accelerator  what can serve anything
 #
-#        PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=publishers/ai-models/models/qwen25-3b-maas,MEDIUM=publishers/ai-models/models/granite-31-8b-maas,COMPLEX=publishers/ai-models/models/qwen3-14b-maas,REASONING=publishers/ai-models/models/qwen3-14b-maas,else=publishers/ai-models/models/qwen3-14b-maas
-#        PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL=publishers/ai-models/models/qwen3-14b-maas
+# `else` absorbs MEDIUM, COMPLEX, REASONING and a missing/degraded label, so the
+# degraded path and the hard path are the same path -- which is the honest
+# default: when you do not know how hard a prompt is, send it where it can be
+# answered. Adding the middle tiers later is a one-line change to the map, not a
+# redesign (see ../README.md "Widening to four tiers").
 #
-#      The three labels are not invented: the resident classifier is the
-#      `complexity` taxonomy, 4 labels / 48 anchors, revision
-#      `scr-default-anchors-v1` (llm-d-semantic-classifier/classifiers/complexity.json).
-#      `REASONING` is mapped explicitly rather than left to `else`, because it is
-#      a real label and the hardest prompts should reach the largest model on
-#      purpose, not by accident of fallback.
+# Two changes relative to spike/semantic-routing/praxis/single.yaml:
 #
-#      Writing the fully-qualified id into the body is what makes the MaaS root
-#      path route: its pre-processing copies the body `model` into
-#      X-Gateway-Model-Name verbatim (migration/maas-enablement-investigation.md,
-#      Step 13).
+#   1. The selector's label->model map (an env var, not this file) emits
+#      MaaS-published ids, and selection writes the fully-qualified id into the
+#      body. That is what makes the MaaS root path route: its pre-processing
+#      copies the body `model` into X-Gateway-Model-Name verbatim
+#      (migration/maas-enablement-investigation.md, Step 13).
+#
+#        PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=publishers/ai-models/models/qwen25-3b-maas,else=publishers/ai-models/models/granite-31-8b-maas
+#        PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL=publishers/ai-models/models/granite-31-8b-maas
 #
 #   2. The clusters point at the MaaS gateway instead of the predictor Services,
 #      and the upstream credential is injected here from a Secret, so the client
 #      never holds it.
 #
-# Note what the routing below does NOT do: it never distinguishes the 8B from the
-# 14B. Praxis picks the *pool* (CPU or accelerator) from the label; which
-# accelerator model answers is decided by the model id in the body, and MaaS
-# resolves that to an LLMInferenceService. One gateway, two endpoints, three
-# models. That is the actual division of labour, not a simplification for slides.
-#
-# NOT YET RUN. Four things must be checked on the cluster before this is
-# described as working (see ../README.md):
-#
-#   a. Upstream TLS trust. The MaaS gateway serves a service-CA certificate.
-#      `tls:` below has only `sni` in Praxis 0.14.0's schema, so verification
-#      uses the process trust store. Either mount the service-CA bundle and set
-#      SSL_CERT_FILE, or find the supported CA field. Until then the handshake
-#      is expected to fail.
-#   b. Egress. `agma-spike` is network-policied; it needs an explicit egress
-#      rule to openshift-ingress on 443, in addition to the classifier grant.
-#   c. Whether `credential_injection` in the patched spike build behaves as it
-#      does in the stock chart (header/prefix/strip semantics are unchanged
-#      upstream, but the spike runs a custom image).
-#   d. Accelerator headroom for the third model. Last known: 8 allocatable,
-#      6 in use. A third accelerator workload takes it to 7. Verify before
-#      applying, because a 14B that cannot schedule is a demo that never starts.
+# Praxis decides the *pool*; MaaS decides the model. The router below compares
+# the winning label to the CPU id and sends everything else to the accelerator
+# cluster. Which accelerator model answers is carried by the model id in the
+# body and resolved by MaaS to an LLMInferenceService. One gateway, two
+# endpoints, two models.
 
 admin:
   address: "127.0.0.1:9901"
@@ -73,10 +60,10 @@ filter_chains:
         header: X-Gateway-Model-Name
 
   # 2. Route on the selected id. Only the CPU model needs a header-qualified
-  #    rule; every accelerator label (MEDIUM, COMPLEX, REASONING) and a missing
-  #    stamp all take the accelerator cluster, because the body model carries the
-  #    8B-vs-14B distinction and MaaS resolves it. A missing header is the
-  #    degraded path, and it degrades toward the cluster that can serve anything.
+  #    rule; every other label and a missing stamp take the accelerator cluster,
+  #    because the body model carries the 8B-vs-14B distinction if one is ever
+  #    added. A missing header is the degraded path, and it degrades toward the
+  #    cluster that can serve anything.
   - name: model-routing
     filters:
       - filter: router
@@ -89,8 +76,8 @@ filter_chains:
             cluster: maas-accel
 
       # Both clusters are the same Service: the model is named in the request,
-      # not in the endpoint. They differ only so the router has something to
-      # select, exactly as the spike does with two predictor Services.
+      # not in the endpoint. They differ so the router has something to select,
+      # exactly as the spike does with two predictor Services.
       - filter: load_balancer
         clusters:
           - name: maas-cpu
@@ -106,6 +93,10 @@ filter_chains:
 
   # 3. Replace whatever the caller sent with the MaaS key. The client holding no
   #    upstream credential is the reason this demo can be shown at all.
+  #
+  #    No `strip_client_credential`: it is deprecated in this build and warns on
+  #    validate. Injection always replaces any client-supplied value for the
+  #    configured header, which is the same guarantee with fewer knobs.
   - name: upstream-credentials
     filters:
       - filter: credential_injection
@@ -114,13 +105,18 @@ filter_chains:
             header: Authorization
             env_var: MAAS_API_KEY
             header_prefix: "Bearer "
-            strip_client_credential: true
           - name: maas-accel
             header: Authorization
             env_var: MAAS_API_KEY
             header_prefix: "Bearer "
-            strip_client_credential: true
 
 insecure_options:
   allow_private_endpoints: true
   allow_private_upstreams: true
+
+# Trust the cluster's own service CA for the gateway hop. `upstream_ca_file` is a
+# `runtime:` setting (not top-level), and it replaces env-var guessing: the
+# gateway presents a cert signed by the OpenShift service CA, which is not in the
+# image's public trust store.
+runtime:
+  upstream_ca_file: /etc/praxis-ca/service-ca.crt
