@@ -224,3 +224,43 @@ please create resource"`. The llm-d routing control plane, by contrast, is
 already working (`LLMInferenceService kv-ladder-router` has `RouterReady`,
 `SchedulerWorkloadReady`, `InferencePoolReady` all True) and is only held out of
 service by a deliberate `nodeSelector` placeholder.
+
+### MaaS is now enabled end to end
+
+As of 2026-12-11 the path is live and measured. `DSC.spec.components.aigateway`
+with `modelsAsAService: Managed` is on, and a request authenticated with an
+`sk-oai-…` key gets a 200 and a token-counted completion through
+`maas-default-gateway`.
+
+| Piece | Manifest in this directory | State |
+|---|---|---|
+| `Gateway/maas-default-gateway` | `maas-gateway.yaml` | `Programmed=True`, ClusterIP, service-CA cert |
+| POC Postgres for `maas-api` | `maas-poc-database.yaml` | `1/1`, `nfs-storage` (not `lvms-vg1`) |
+| `LLMInferenceService/qwen25-3b-maas` + `MaaSModelRef` + policies | `maas-model-qwen25-3b.yaml` | `Ready`, one model onboarded |
+| Authorino → `maas-api` CA trust | `maas-authorino-ca-trust.yaml` | applied via `Authorino.spec.volumes` |
+
+Proven: 401 with no credentials, 200 with an OpenShift token, 200 with an API
+key, and **429 on the fourth request** against a 120 tok/1m subscription — three
+requests of exactly 40 `usage.total_tokens` each exhaust the window.
+
+Two things were real defects rather than configuration, and both are worth
+knowing before trying this anywhere else:
+
+- **`CSV rhcl-operator.v1.4.3` had been `Installing` for 86 days.** A 200m CPU
+  limit starved the operator, a 1s liveness timeout killed it, and it
+  crash-looped 261 times; every restart reset its caches, so MaaS policies could
+  never sync. Raising the limit through the CSV (not the Deployment — OLM
+  reverts that) fixed it.
+- **Authorino does not trust the service CA.** `maas-api` serves a service-CA
+  cert; Authorino only trusts its image's public roots, so the AuthConfig's
+  `apiKeyValidation` metadata call failed the handshake and API keys 500'd while
+  OpenShift tokens worked. Fixed by overlaying Authorino's CA bundle with the
+  service CA.
+
+Only `qwen25-3b-maas` is onboarded: `MaaSModelRef.spec.modelRef.kind` accepts
+`LLMInferenceService` only, so the verified KServe pool cannot be referenced
+without conversion, and converting it was deliberately left out of this step.
+
+Full execution log, evidence and open gaps:
+`maas-enablement-investigation.md`. Gateway-hop latency: `latency-baseline.md`.
+

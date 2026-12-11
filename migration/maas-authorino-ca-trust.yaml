@@ -1,0 +1,84 @@
+# Make Authorino trust the service CA, so it can call maas-api.
+#
+# THE DEFECT
+#
+# With MaaS enabled, maas-controller generates an AuthConfig whose metadata
+# phase POSTs to maas-api over TLS:
+#
+#   https://maas-api.redhat-ai-gateway-infra.svc.cluster.local:8443/internal/v1/api-keys/validate
+#   https://maas-api.redhat-ai-gateway-infra.svc.cluster.local:8443/internal/v1/subscriptions/select
+#
+# maas-api serves a service-CA-issued certificate. Authorino trusts only the
+# public roots baked into its image, so the handshake fails on Authorino's side:
+#
+#   http: TLS handshake error from 10.128.0.104:35568: remote error: tls: bad certificate
+#
+# The requests never reach maas-api. Because the AuthConfig builds
+#   response.success.headers.X-MaaS-Group
+# from `auth.metadata.apiKeyValidation.groups`, a failed metadata call also
+# means the group header is never set, and maas-api answers 500 AUTH_FAILURE
+# refId 002 ("Missing group header while username header is present").
+# Symptom at the edge: API keys 500 while OpenShift tokens work.
+#
+# WHY THIS SHAPE
+#
+# There is no supported knob for it in AuthConfig: metadata[].http has no CA
+# field (property list is body, bodyParameters, contentType, credentials,
+# headers, method, oauth2, sharedSecretRef, url), and maas-controller owns
+# those objects anyway.
+#
+# The Authorino CR exposes only `spec.volumes` — no env, no init container — so
+# there is no way to set SSL_CERT_FILE/SSL_CERT_DIR from the CR. In the
+# Authorino image /etc/ssl/certs is a symlink to /etc/pki/tls/certs, and
+# ca-bundle.crt exists there with neither SSL_CERT_FILE nor SSL_CERT_DIR set.
+# That is exactly the file Go's built-in root search reads. So: overlay that
+# file with a bundle that contains the image's public roots *plus* this
+# cluster's service CA, and Authorino trusts both.
+#
+# Mounting only the service-ca ConfigMap would also fix the handshake but would
+# silently drop every public root, which breaks any AuthConfig that talks to an
+# external OIDC issuer. Hence the combined bundle.
+#
+# STEP 1 — build the combined bundle (147 certs: 146 public + 1 service CA).
+#
+#   oc exec -n kuadrant-system deploy/authorino -- \
+#     cat /etc/pki/tls/certs/ca-bundle.crt > /tmp/public-ca.pem
+#   oc get configmap openshift-service-ca.crt -n kuadrant-system \
+#     -o jsonpath='{.data.service-ca\.crt}' > /tmp/service-ca.pem
+#   cat /tmp/public-ca.pem /tmp/service-ca.pem > /tmp/ca-bundle.pem
+#   grep -c "BEGIN CERTIFICATE" /tmp/ca-bundle.pem    # expect 147
+#
+#   oc create configmap authorino-trusted-ca -n kuadrant-system \
+#     --from-file=ca-bundle.crt=/tmp/ca-bundle.pem
+#
+# The ConfigMap is not in this file on purpose: it is a ~225 KB snapshot of the
+# running image's public roots, and it must be regenerated whenever the
+# Authorino image changes. Committing it would pin a stale trust store.
+#
+# STEP 2 — apply this Authorino CR. The operator owns the Deployment, so this
+# is a durable field, not a hand-patch of the pod. It is a merge: the live CR
+# also carries `clusterWide: true` and `listener.tls.enabled: false` from the
+# Kuadrant install, and applying this does not remove them.
+#
+# Two caveats, both real:
+#
+#   - Go loads system roots once per process. Rotating the service CA requires
+#     restarting Authorino; a projected-volume update alone is not picked up.
+#   - The ConfigMap freezes the image's public roots as of the day it was
+#     built. After an Authorino upgrade, rebuild it from the new image.
+apiVersion: operator.authorino.kuadrant.io/v1beta1
+kind: Authorino
+metadata:
+  name: authorino
+  namespace: kuadrant-system
+spec:
+  volumes:
+    defaultMode: 420
+    items:
+      - name: trusted-ca
+        mountPath: /etc/pki/tls/certs
+        configMaps:
+          - authorino-trusted-ca
+        items:
+          - key: ca-bundle.crt
+            path: ca-bundle.crt

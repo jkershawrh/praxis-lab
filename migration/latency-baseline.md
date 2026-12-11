@@ -70,7 +70,47 @@ concurrent cheap requests well, and that is exactly the job the map gives
 routing a latency-sensitive or long-generation request to the CPU pool will
 hurt, visibly.
 
-## What it does not show
+## The MaaS hop: what the gateway costs
+
+A separate run added a third path for the same weights: `qwen25-3b-maas`
+(the `LLMInferenceService` MaaS can onboard) called directly at its pod
+Service, and called through `maas-default-gateway` with an API key, so the
+request passes Istio, Authorino, Limitador and token accounting. `qwen25-3b-cpu`
+is the same 3B weights behind the plain KServe path and is the reference.
+
+Interleaved, one warm-up round discarded, 5 measured rounds each:
+
+| Path | TTFT (ms, median) | Total for 64 tok (s) | Decode (tok/s) |
+|---|---|---|---|
+| `qwen25-3b-cpu` direct KServe ISVC | 1027 | 14.30 | 4.8 |
+| `qwen25-3b-maas` direct pod | 1060 | 15.73 | 4.6 |
+| `qwen25-3b-maas` via MaaS gateway | 556 | 15.53 | 4.3 |
+
+TTFT on this CPU pool is noisy enough that the ordering above means nothing —
+the direct path "won" the median here and lost it in the next table. Decode
+throughput is the stable part: 4.3–4.8 tok/s on all three paths.
+
+To measure the hop instead of the noise, a dedicated A/B ran 10 paired probes
+(8 completion tokens each, so a probe is almost pure TTFT), alternating which
+path went first:
+
+| | median (ms) | min | max |
+|---|---|---|---|
+| direct pod | 524 | 358 | 644 |
+| MaaS gateway | 395 | 348 | 1031 |
+| **paired delta (gateway − direct)** | **−2** | −282 | +522 |
+
+The paired delta is the only number that matters: **the gateway adds no TTFT
+that is distinguishable from run-to-run noise on this pool.** A ±500 ms spread
+against a ~400–1000 ms TTFT is not a measurement of a 1 ms effect; it is a
+measurement of a shared, contended CPU node.
+
+What this does *not* say: the gateway is cheap under load. All of this is
+single-request. Authorino, Limitador and the token counter are untested under
+concurrency, and Limitador's own CPU limit is the same kind of thing that kept
+the Kuadrant operator crash-looping (see `maas-enablement-investigation.md`).
+
+
 
 - **No concurrency.** One request at a time. Nothing here predicts throughput
   under load, batching behaviour, or where the accelerator pool saturates.

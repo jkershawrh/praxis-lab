@@ -1,0 +1,85 @@
+# Gateway for Models-as-a-Service.
+#
+# RHOAI 3.5 treats the MaaS gateway as a prerequisite a network/cluster
+# administrator creates before enabling modelsAsAService, and the DSC fails
+# with exactly that message until it exists:
+#
+#   AITenant: gateway openshift-ingress/maas-default-gateway not found
+#
+# Two annotations are required by the documentation and are not optional:
+#
+#   opendatahub.io/managed: "false"
+#       stops the ODH model controller from overwriting the MaaS-managed
+#       authorization policies on this gateway.
+#   security.opendatahub.io/authorino-tls-bootstrap: "true"
+#       the MaaS sample carries it and the docs call it required. Be aware of
+#       what it does and does not do on 3.5.5: it appears in the
+#       opendatahub-operator source only as a constant
+#       (pkg/metadata/annotations/annotations.go) with no handler that reads it,
+#       so it does NOT establish Authorino -> maas-api CA trust. That gap is
+#       real and is closed by maas-authorino-ca-trust.yaml.
+#
+# Two cluster-specific facts shaped the rest:
+#
+# 1. The only GatewayClass here is `data-science-gateway-class` (there is no
+#    `openshift-default`), so that is what the gateway uses.
+# 2. A Gateway on this GatewayClass gets no address unless its Service is
+#    ClusterIP — the controller tries to assign a LoadBalancer address and the
+#    Gateway sits at Programmed=False (AddressNotAssigned) forever. The
+#    platform gateway solves this with an infrastructure.parametersRef pointing
+#    at a ConfigMap that describes the Service, so the MaaS gateway does the
+#    same. That ConfigMap also asks the service-CA to mint the TLS secret:
+#
+#      service.beta.openshift.io/serving-cert-secret-name: maas-default-gateway-tls
+#
+#    which yields a cert with SANs for
+#    maas-default-gateway-data-science-gateway-class.openshift-ingress.svc[.cluster.local].
+#    A hand-rolled self-signed cert for the gateway *name* does not work: the
+#    address the controller assigns is the Service DNS name, so the cert has
+#    to cover that, and the service-CA does it in one step.
+#
+# `allowedRoutes.namespaces.from: All` is what lets MaaS model namespaces
+# (ai-models, and later per-tenant namespaces) attach HTTPRoutes.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: maas-default-gateway-config
+  namespace: openshift-ingress
+data:
+  service: |
+    metadata:
+      annotations:
+        service.beta.openshift.io/serving-cert-secret-name: "maas-default-gateway-tls"
+    spec:
+      type: ClusterIP
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: maas-default-gateway
+  namespace: openshift-ingress
+  annotations:
+    opendatahub.io/managed: "false"
+    security.opendatahub.io/authorino-tls-bootstrap: "true"
+  labels:
+    istio.io/rev: openshift-gateway
+spec:
+  gatewayClassName: data-science-gateway-class
+  infrastructure:
+    parametersRef:
+      group: ""
+      kind: ConfigMap
+      name: maas-default-gateway-config
+  listeners:
+    - name: https
+      port: 443
+      protocol: HTTPS
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - group: ""
+            kind: Secret
+            name: maas-default-gateway-tls
+      allowedRoutes:
+        namespaces:
+          from: All

@@ -1,0 +1,98 @@
+# POC PostgreSQL for maas-api.
+#
+# This is the ONE piece of the MaaS stack that Red Hat does not ship. The
+# maas-api deployment keeps API-key hashes, subscription bindings and
+# revocation state in PostgreSQL and crash-loops until it can reach one; the
+# RHOAI 3.5 documentation calls the database customer-provided and ships
+# scripts/setup-database.sh only as a POC aid.
+#
+# So: this file is a development/POC shortcut, not a supported deployment.
+# It is a single pod on an NFS-backed PVC with no backup, no HA and no
+# operator. Replace it with a managed database before this stack is used for
+# anything real.
+#
+# Applied as a real change (2026-12-11) after two rejected alternatives:
+#
+#   lvms-vg1   the LVMCluster on this cluster is Failed, so topolvm reports
+#              "no available topology found" and the PVC never binds.
+#   self-signed/manual DB   not attempted — see the Authorino note in
+#              maas-enablement-investigation.md for the general lesson.
+#
+# The password is generated, not committed:
+#
+#   PW=$(openssl rand -hex 16)
+#   oc create secret generic maas-db-credentials -n redhat-ai-gateway-infra \
+#     --from-literal=POSTGRESQL_PASSWORD="$PW"
+#   oc create secret generic maas-db-config -n redhat-ai-gateway-infra \
+#     --from-literal=DB_CONNECTION_URL="postgresql://maas:$PW@maas-db.redhat-ai-gateway-infra.svc.cluster.local:5432/maas?sslmode=disable"
+#
+# Then apply everything below except the two Secrets. The `maas` user and
+# database are created by the rhel9/postgresql-16 entrypoint on first start.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: maas-db-data
+  namespace: redhat-ai-gateway-infra
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: nfs-storage
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: maas-db
+  namespace: redhat-ai-gateway-infra
+  labels:
+    app: maas-db
+    app.kubernetes.io/part-of: ai-gateway
+spec:
+  replicas: 1
+  # The PVC is ReadWriteOnce and the pod is not replicated; Recreate avoids a
+  # rolling update trying to mount the same volume twice.
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: maas-db}
+  template:
+    metadata:
+      labels:
+        app: maas-db
+        app.kubernetes.io/part-of: ai-gateway
+    spec:
+      containers:
+        - name: postgresql
+          image: registry.redhat.io/rhel9/postgresql-16:latest
+          env:
+            - {name: POSTGRESQL_USER, value: maas}
+            - {name: POSTGRESQL_DATABASE, value: maas}
+            - name: POSTGRESQL_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: maas-db-credentials, key: POSTGRESQL_PASSWORD}
+          ports:
+            - {containerPort: 5432, name: postgresql}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/pgsql/data}
+          resources:
+            requests: {cpu: 200m, memory: 512Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          readinessProbe:
+            exec:
+              command: ["/usr/libexec/check-container"]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: maas-db-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: maas-db
+  namespace: redhat-ai-gateway-infra
+spec:
+  selector: {app: maas-db}
+  ports:
+    - {name: postgresql, port: 5432, targetPort: 5432}
