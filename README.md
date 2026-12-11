@@ -6,7 +6,7 @@ Use this repository to evaluate a customer pattern: applications integrate once 
 
 ## Watch the Praxis routing demo
 
-https://github.com/user-attachments/assets/17d8af4e-b1de-4369-9bce-e40120ae0f99
+https://github.com/user-attachments/assets/5212b50e-bca0-4a13-bc06-ea2c64a995df
 
 [Download the video (MP4)](docs/media/praxis-model-routing.mp4) · [English captions (WebVTT)](docs/media/praxis-model-routing.vtt) · [Run the demo console](demo/ui/README.md)
 
