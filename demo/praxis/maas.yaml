@@ -1,19 +1,36 @@
-# Demo gateway config: Praxis selects, MaaS admits.
+# Demo gateway config: Praxis selects, MaaS admits, pools compute.
 #
-# Two things are new relative to spike/semantic-routing/praxis/single.yaml:
+# This is `spike/semantic-routing/praxis/single.yaml` with two changes:
 #
-#   1. The selector's map (env, not this file) now emits MaaS-published ids:
-#        PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=publishers/ai-models/models/qwen25-3b-maas,else=publishers/ai-models/models/granite-31-8b-maas
-#        PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL=publishers/ai-models/models/granite-31-8b-maas
-#      so `model_selection` writes the fully-qualified id into the body. That is
-#      what makes the MaaS root path route (its pre-processing copies the body
-#      `model` into X-Gateway-Model-Name verbatim).
+#   1. The selector's label->model map (an env var, not this file) now emits
+#      MaaS-published ids, and it has three real branches plus a fallback:
+#
+#        PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=publishers/ai-models/models/qwen25-3b-maas,MEDIUM=publishers/ai-models/models/granite-31-8b-maas,COMPLEX=publishers/ai-models/models/qwen3-14b-maas,REASONING=publishers/ai-models/models/qwen3-14b-maas,else=publishers/ai-models/models/qwen3-14b-maas
+#        PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL=publishers/ai-models/models/qwen3-14b-maas
+#
+#      The three labels are not invented: the resident classifier is the
+#      `complexity` taxonomy, 4 labels / 48 anchors, revision
+#      `scr-default-anchors-v1` (llm-d-semantic-classifier/classifiers/complexity.json).
+#      `REASONING` is mapped explicitly rather than left to `else`, because it is
+#      a real label and the hardest prompts should reach the largest model on
+#      purpose, not by accident of fallback.
+#
+#      Writing the fully-qualified id into the body is what makes the MaaS root
+#      path route: its pre-processing copies the body `model` into
+#      X-Gateway-Model-Name verbatim (migration/maas-enablement-investigation.md,
+#      Step 13).
 #
 #   2. The clusters point at the MaaS gateway instead of the predictor Services,
-#      and the upstream credential is injected here, from a Secret, so the
-#      client never holds it.
+#      and the upstream credential is injected here from a Secret, so the client
+#      never holds it.
 #
-# NOT YET RUN. Three things must be checked on the cluster before this is
+# Note what the routing below does NOT do: it never distinguishes the 8B from the
+# 14B. Praxis picks the *pool* (CPU or accelerator) from the label; which
+# accelerator model answers is decided by the model id in the body, and MaaS
+# resolves that to an LLMInferenceService. One gateway, two endpoints, three
+# models. That is the actual division of labour, not a simplification for slides.
+#
+# NOT YET RUN. Four things must be checked on the cluster before this is
 # described as working (see ../README.md):
 #
 #   a. Upstream TLS trust. The MaaS gateway serves a service-CA certificate.
@@ -26,6 +43,9 @@
 #   c. Whether `credential_injection` in the patched spike build behaves as it
 #      does in the stock chart (header/prefix/strip semantics are unchanged
 #      upstream, but the spike runs a custom image).
+#   d. Accelerator headroom for the third model. Last known: 8 allocatable,
+#      6 in use. A third accelerator workload takes it to 7. Verify before
+#      applying, because a 14B that cannot schedule is a demo that never starts.
 
 admin:
   address: "127.0.0.1:9901"
@@ -52,9 +72,11 @@ filter_chains:
         mode: auto_route
         header: X-Gateway-Model-Name
 
-  # 2. Route on the selected id. The CPU model is the only one that needs a
-  #    header-qualified rule; everything else — including a missing stamp — is
-  #    the accelerator path, because that is the model that can serve anything.
+  # 2. Route on the selected id. Only the CPU model needs a header-qualified
+  #    rule; every accelerator label (MEDIUM, COMPLEX, REASONING) and a missing
+  #    stamp all take the accelerator cluster, because the body model carries the
+  #    8B-vs-14B distinction and MaaS resolves it. A missing header is the
+  #    degraded path, and it degrades toward the cluster that can serve anything.
   - name: model-routing
     filters:
       - filter: router

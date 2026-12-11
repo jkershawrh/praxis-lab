@@ -1,0 +1,92 @@
+# Third MaaS model: the 14B, so the demo can show three-way selection.
+#
+# Same reasoning as `migration/maas-model-granite-31-8b-accel.yaml`: MaaS on
+# 3.5.5 can only onboard an `LLMInferenceService`, so the verified `qwen3-14b`
+# InferenceService cannot be referenced directly. Converting it would put the
+# routing proof at risk, so this mirrors it instead and leaves the pool alone.
+#
+# Costs one more accelerator. The node reports 8 allocatable / 6 in use, so this
+# takes it to 7 and leaves one spare — but that is a live number, not a promise:
+# check `oc describe node` before applying, because a 14B that cannot schedule
+# is a demo that never starts.
+#
+# Identical to `qwen3-14b` (migration/ai-models-qwen3-14b.yaml):
+#   - the weights          pvc://qwen3-14b-model (the only copy; 45 Gi on NFS)
+#   - the chat template    /mnt/models/chat_template_nothink.jinja
+#   - the vLLM args        --dtype=bfloat16 --max-model-len=16384 --max-num-seqs=16
+#   - the accelerator      habana.ai/gaudi: 1
+#
+# Different, for MaaS:
+#   - `--enable-force-include-usage`: MaaS meters `usage.total_tokens`, which
+#     streaming chat completions omit unless asked.
+#   - cpu request 2 (same as the ISVC). The 8-core request pattern that sat
+#     Pending was 8; 2 already schedules for the existing 14B. Limit stays 16.
+#   - `spec.router.gateway.refs`, so maas-controller finds a parentRef for the
+#     tenant gateway.
+#
+# NOT YET APPLIED. One thing to check on the cluster first: free accelerator
+# capacity. The classifier half is settled — the resident model is the
+# `complexity` taxonomy with 4 labels (SIMPLE, MEDIUM, COMPLEX, REASONING) and 48
+# anchors, revision `scr-default-anchors-v1`, which is the `c5f55ef…` revision
+# annotated on the deployed pod. So a third branch is real, not invented; see
+# ../README.md.
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceService
+metadata:
+  name: qwen3-14b-maas
+  namespace: ai-models
+spec:
+  model:
+    name: qwen3-14b-maas
+    uri: pvc://qwen3-14b-model
+  replicas: 1
+  router:
+    gateway:
+      refs:
+        - name: maas-default-gateway
+          namespace: openshift-ingress
+    route: {}
+  template:
+    containers:
+      - name: main
+        # Same accelerator runtime digest as the other MaaS workload, so the
+        # 14B and the 8B are not compared across two different images.
+        image: registry.redhat.io/rhaii/vllm-gaudi-rhel9@sha256:f44bd360c45f3cd025491cfe608514263a1d00f8a6a5b6cc7ef9df31da749efd
+        args:
+          - --dtype=bfloat16
+          - --max-model-len=16384
+          - --max-num-seqs=16
+          - --chat-template
+          - /mnt/models/chat_template_nothink.jinja
+          - --enable-force-include-usage
+        resources:
+          requests:
+            cpu: "2"
+            memory: 32Gi
+            habana.ai/gaudi: "1"
+          limits:
+            cpu: "16"
+            memory: 64Gi
+            habana.ai/gaudi: "1"
+        volumeMounts:
+          - name: shm
+            mountPath: /dev/shm
+          - name: habana-logs
+            mountPath: /var/log/habana_logs
+    volumes:
+      - name: shm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 8Gi
+      - name: habana-logs
+        emptyDir: {}
+---
+apiVersion: maas.opendatahub.io/v1alpha1
+kind: MaaSModelRef
+metadata:
+  name: qwen3-14b-maas
+  namespace: ai-models
+spec:
+  modelRef:
+    kind: LLMInferenceService
+    name: qwen3-14b-maas
