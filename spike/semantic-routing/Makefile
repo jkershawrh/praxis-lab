@@ -24,15 +24,19 @@ SHIM_BUILD     ?= classify-shim
 SHIM_TAG       ?= spike
 STOCK_PRAXIS   ?= ghcr.io/praxis-proxy/ai:0.14.0
 # Upstream `model_selection` is on main and in no tag yet, so the single-hop
-# experiment builds a patched checkout instead of a release.
+# experiment builds a patched checkout instead of a release. The ref is pinned
+# to a commit SHA: `main` moves, and an unpinned build makes the recorded
+# results irreproducible.
 PRAXIS_UPSTREAM ?= https://github.com/praxis-proxy/ai.git
-PRAXIS_REF      ?= main
+PRAXIS_REF      ?= 9c9ffd6d3bcec95599d89df8f847a7bb7c2cf2eb
 SEMANTIC_SRC    ?= .work/praxis
 SEMANTIC_TAG    ?= main
+# Same base image as the upstream Containerfile's builder stage.
+RUST_TEST_IMAGE ?= docker.io/library/rust:1.100-alpine3.24
 
 .PHONY: build build-praxis build-shim build-semantic deploy deploy-single \
         verify verify-failopen verify-single verify-single-degraded \
-        undeploy validate test-shim patch-praxis
+        undeploy validate test-shim test-selector patch-praxis
 
 build: build-shim build-praxis
 
@@ -106,11 +110,15 @@ verify-failopen:
 
 # --- single-hop experiment -------------------------------------------------
 
-# Upstream main, plus the selector seam in patch/. A fresh clone each time keeps
-# the patch honest: if it stops applying, this target fails loudly.
+# Upstream, plus the selector seam in patch/. A fresh checkout each time keeps
+# the patch honest: if it stops applying, this target fails loudly. The ref is a
+# commit SHA, which `git clone --branch` rejects, so fetch that one commit.
 patch-praxis:
 	rm -rf $(SEMANTIC_SRC)
-	git clone --depth 1 --branch $(PRAXIS_REF) $(PRAXIS_UPSTREAM) $(SEMANTIC_SRC)
+	git init --quiet $(SEMANTIC_SRC)
+	git -C $(SEMANTIC_SRC) remote add origin $(PRAXIS_UPSTREAM)
+	git -C $(SEMANTIC_SRC) fetch --quiet --depth 1 origin $(PRAXIS_REF)
+	git -C $(SEMANTIC_SRC) checkout --quiet FETCH_HEAD
 	git -C $(SEMANTIC_SRC) apply $(CURDIR)/patch/semantic-http-selector.patch
 
 build-semantic: patch-praxis
@@ -139,6 +147,16 @@ verify-single-degraded:
 	$(call run_verify,sed -e 's#"all"#"single-degraded"#' -e 's#http://praxis:8080#http://praxis-single:8080#' deploy/verify-pod.yaml)
 	$(OC) scale deploy/classify-shim -n $(NAMESPACE) --replicas=1
 	$(OC) rollout status deploy/classify-shim -n $(NAMESPACE) --timeout=180s
+
+# Offline: the selector's pure rules (mapping, timeout, address policy, and the
+# result of every label outcome). No cluster, no classifier. Runs in the same
+# Alpine base as the Containerfile because a macOS cargo cannot link OpenSSL;
+# RUSTFLAGS mirrors the image build, which links OpenSSL dynamically on musl.
+test-selector: patch-praxis
+	podman run --rm -v "$(CURDIR)/$(SEMANTIC_SRC):/src:z" -w /src \
+		-e RUSTFLAGS="-C target-feature=-crt-static" \
+		$(RUST_TEST_IMAGE) sh -c \
+		'apk add --no-cache musl-dev openssl-dev pkgconf cmake make g++ >/dev/null && cargo test -p praxis-ai-filters --features semantic-http-selector --lib -- semantic_http_selector'
 
 undeploy:
 	-$(OC) delete -f deploy/spike.yaml -n $(NAMESPACE) --ignore-not-found

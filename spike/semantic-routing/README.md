@@ -158,9 +158,11 @@ Measured, on a live cluster (`agma-spike` namespace):
 | a client header cannot force a route | pass (`make verify`): two spoof attempts both ignored |
 | classifier down does not break requests | pass (`make verify-failopen`): 200 on the default route |
 | forged header cannot force a route while the classifier is down | pass (`make verify-failopen`) |
-| one hop: `model_selection` + selector routes without a second gateway | pass (`make verify-single`): 5/5, both prompts correct |
+| one hop: `model_selection` + selector routes without a second gateway | pass (`make verify-single`): 7/7, both prompts correct |
 | one hop ignores both a forged routing header and a forged body model | pass (`make verify-single`) |
 | one hop serves a request that omits `model` entirely | pass (`make verify-single`) |
+| a non-POST request cannot obtain a completion | pass (`make verify-single`): `405` from the selected backend |
+| selector decisions are counted per outcome | pass: `mapped 2`, `fallback 3` after `verify-single`; `unavailable 2` after `verify-single-degraded` |
 | one hop degrades to the default model with the classifier down | pass (`make verify-single-degraded`): 2/2 |
 
 All rows are measured. Nothing here is projected. The commands in
@@ -173,7 +175,7 @@ Digests used:
 | `classify-shim:spike` | `sha256:3ae82cfd8bbb9b53f50fcd65032219c7d6495a0b6812d2bb6a7526192d5df9b9` |
 | Praxis 0.14.0, stock (policy stage) | `sha256:62bdf736829d8f2855c0a84bd1f80680aac379a263838835383cde8a56dfaedb` |
 | Praxis 0.14.0 + `http-callout-filter` (ingress) | `sha256:831b08656d4869aab3c4b7f77441be79ae26a390986f47b61118589143bf2dbf` |
-| upstream `main` + `semantic-http-selector` (one hop) | `sha256:1b4df2da12e89e95ddcb0df7d01398d238c98694f7914711c5689644a138fc32` |
+| upstream `main` + `semantic-http-selector` (one hop) | `sha256:5450db6a5aa8de2e2192faf8ab9147cdfac237d9fcf13611d8a0bf502a0fe1c9` |
 
 The stock pin is the `linux/amd64` platform manifest, not the tag's index
 (`sha256:4b308354…`). Pinning the platform manifest is deliberate: it removes
@@ -197,11 +199,17 @@ make undeploy         # remove everything this spike created
 The one-hop experiment is a separate path with the same outcome:
 
 ```bash
-make build-semantic          # clone upstream main, apply patch/, build (~15-25 min)
+make build-semantic          # fetch the pinned upstream commit, apply patch/, build (~15-25 min)
+make test-selector           # offline: the selector's pure rules, in the image's Alpine base
 make deploy-single           # one-stage gateway
-make verify-single           # 5/5: both prompts, forged header, forged model, no model
+make verify-single           # 7/7: both prompts, forged header/model, no model, non-POST
 make verify-single-degraded  # classifier at zero; default model, still not client-controlled
 ```
+
+`deploy/single.yaml` runs the image by digest, not by tag: a rebuild produces a
+new digest and `make deploy-single` will keep running the recorded one until the
+image line is updated deliberately. That is what makes the result above
+reproducible.
 
 `make validate` checks the policy stage against the published image locally
 with podman. The ingress stage cannot be validated that way: it needs
@@ -246,7 +254,12 @@ than this spike on every axis that matters here:
 |---------|-----------|------------------------|
 | client bias | strip + re-stamp | selector input has no `model` member |
 | stamp ownership | ingress config, order-sensitive | the filter owns body and stamp |
-| degradation | 200 with no header (a `http_callout` artifact) | `Rejection`; 429/503 keep status |
+| degradation | 200 with no header (a `http_callout` artifact) | measured: default model, still 200 (no selector at all: `503 semantic_unavailable`) |
+
+One axis runs the other way, and only the experiment below revealed it:
+`model_selection` classifies POST bodies only, so the one-hop path leaves
+non-POST requests client-steerable, while this spike's strip is unconditional.
+That gap is recorded below rather than smoothed over.
 
 In the public tree the filter and trait ship, but no production selector is
 installed — `auto_route` returns `503 semantic_unavailable`. An OpenShift AI
@@ -257,13 +270,18 @@ deployment is expected to wire llm-d-sc as that selector.
 This section is no longer a prediction. The selector seam was implemented,
 built, deployed, and verified on the same two backends.
 
-**What ran.** Upstream `main` (`9c9ffd6`) plus
+**What ran.** Upstream `main` at the commit pinned by `PRAXIS_REF` in the
+`Makefile` (`9c9ffd6d3bcec95599d89df8f847a7bb7c2cf2eb`) plus
 `patch/semantic-http-selector.patch`, built in-cluster with
 `PRAXIS_AI_FEATURES=full,semantic-http-selector` and pushed as
-`praxis-ai-semantic@sha256:1b4df2da12e89e95ddcb0df7d01398d238c98694f7914711c5689644a138fc32`.
+`praxis-ai-semantic@sha256:5450db6a5aa8de2e2192faf8ab9147cdfac237d9fcf13611d8a0bf502a0fe1c9`.
 The patch adds one `SemanticModelSelector` over the existing sub-request client,
 configured entirely from the environment, gated so an unpatched build is
-unchanged. `praxis/single.yaml` is the whole policy:
+unchanged. The committed patch differs from the tree that was built in one
+`#[cfg(test)]` assertion (a unit test passed a label the sample map already
+recognises); test modules are not compiled into a release build, so the run above
+exercised the same code this patch contains. `praxis/single.yaml` is the whole
+policy:
 
 ```
 model_selection (auto_route, POST /v1/chat/completions)
@@ -274,7 +292,45 @@ model_selection (auto_route, POST /v1/chat/completions)
 There is no model-rewrite filter: selection writes the backend's own model name,
 which is the contract both backends enforce with a 404.
 
-**Result — `make verify-single`, 5/5:**
+**What the selector needs, and what it tells you.** Classification is environment
+configuration only, so no classifier URL is compiled in:
+
+| Variable | Meaning |
+|----------|---------|
+| `PRAXIS_SEMANTIC_SELECTOR_URL` | classifier endpoint; unset keeps `auto_route`'s `503` |
+| `PRAXIS_SEMANTIC_SELECTOR_TIMEOUT` | per-call timeout, default `2s` |
+| `PRAXIS_SEMANTIC_SELECTOR_MAP` | `LABEL=model,...`; `else=model` catches unknown labels |
+| `PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL` | model used when there is no usable label |
+| `PRAXIS_SEMANTIC_SELECTOR_ALLOW_PRIVATE` | allow a private classifier address; **default off** |
+
+`ALLOW_PRIVATE` defaults off so the seam cannot quietly acquire the ability to
+call arbitrary private addresses; the in-cluster shim is a private Service, so
+`deploy/single.yaml` opts in explicitly.
+
+Every decision increments `praxis_semantic_selector_decisions_total{outcome}`,
+with `outcome` one of `mapped` (label matched), `fallback` (the `else` entry
+applied), `unmapped` (unknown label, no `else`, so the default model was used and
+a warning was logged), or `unavailable` (transport error, timeout, non-2xx, or no
+label). A change in routing behaviour appears as a shift between those four, not
+as a silent default.
+
+The admin listener is disabled upstream unless configured, so the counter is only
+scrapable when `admin.metrics_address` is set (`praxis/single.yaml` sets it to
+`0.0.0.0:9901`). Measured after one `make verify-single` run:
+
+```
+praxis_semantic_selector_decisions_total{outcome="fallback"} 3
+praxis_semantic_selector_decisions_total{outcome="mapped"} 2
+```
+
+which is the five POST checks: the two `SIMPLE` prompts match the map, and the
+three proof-prompt checks take `else`. Nothing was counted from the `GET`/`PUT`
+requests, which is the gap described below made visible. With the classifier
+scaled to zero, the same counter shows
+`{outcome="unavailable"} 2` — the degraded path is counted as unavailable, not
+silently recorded as a successful decision.
+
+**Result — `make verify-single`, 7/7:**
 
 | Check | Outcome |
 |-------|---------|
@@ -283,6 +339,8 @@ which is the contract both backends enforce with a 404.
 | forged `X-Gateway-Model-Name: qwen25-3b-cpu` on the proof prompt | `gaudi-qwen3-14b` |
 | forged body `model: qwen25-3b-cpu` on the proof prompt | `gaudi-qwen3-14b` |
 | request with **no** `model` at all | `qwen25-3b-cpu` |
+| `GET /v1/chat/completions` with a forged header | `405` from the backend, no completion |
+| `PUT /v1/chat/completions` with a valid chat body | `405` from the backend, no completion |
 
 **Result — `make verify-single-degraded`, classifier at zero replicas, 2/2:**
 request served on the default `gaudi-qwen3-14b`; a forged header still cannot
@@ -301,13 +359,18 @@ phase boundary is the entire difference from the two-stage workaround.
 | model rewrite | required filter | not needed — selection writes the served name |
 | degradation | shim returns 200 with no header | default model, request still 200 |
 
-**Residual gap, documented rather than hidden.** `model_selection` is conditioned
-on `POST /v1/chat/completions`, so any other method or path bypasses it and keeps
-client routing headers. A non-chat request such as `GET /v1/chat/completions`
-with a forged header can therefore reach the small cluster. It is cosmetic for
-chat traffic, but it is the same class of bug as the strip in the two-stage
-design, and it must be closed (method-scoped routes, or selection that also
-handles bypass) before this is more than a lab result.
+**Residual gap, measured rather than assumed.** `model_selection` only classifies
+POST bodies, and a route cannot be scoped by method: `RouteRaw` has no `methods`
+field and its `deny_unknown_fields` rejects one, so no configuration closes this.
+A non-POST request therefore keeps the client's routing header, and the router
+honours it. Measured: `GET` and `PUT` to `/v1/chat/completions` with a forged
+`X-Gateway-Model-Name` are forwarded by Praxis (`via: 1.1 praxis`) to the backend
+the client named, and the client receives that backend's own
+`405 Method Not Allowed` (`Server: uvicorn`) — no completion, no inference, no
+data. So the gap is client-controlled *backend selection for requests that cannot
+be served*, not a bypass that yields output. It is still a gap: it must be closed
+by method-scoped routes, or by a selector that also handles non-POST, before this
+is more than a lab result.
 
 **What this does not change.** The selector is a lab patch, not a published
 artifact. No released Praxis image carries `semantic-http-selector`, so the

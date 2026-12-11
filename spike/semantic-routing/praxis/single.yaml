@@ -62,6 +62,12 @@ filter_chains:
             endpoints:
               - "gaudi-qwen3-14b-predictor.cost-aware-inference-demo.svc.cluster.local:8080"
 
+admin:
+  # Health and Prometheus metrics. Off by default upstream, so the selector's
+  # decisions counter is invisible without it. Binding beyond loopback is
+  # allowed for metrics_address; this is a lab Deployment, not an exposure story.
+  metrics_address: "0.0.0.0:9901"
+
 insecure_options:
   allow_private_endpoints: true
   allow_private_upstreams: true

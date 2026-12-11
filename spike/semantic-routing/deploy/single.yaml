@@ -38,8 +38,10 @@ items:
             - name: praxis
               # Upstream main + `semantic-http-selector`. No tag carries the
               # model_selection filter yet, so this cannot be a published image.
-              image: image-registry.openshift-image-registry.svc:5000/agma-spike/praxis-ai-semantic:main
-              imagePullPolicy: Always
+              # Pinned by digest to the build the README records; a rebuild gives
+              # a new digest, so update this line deliberately rather than by tag.
+              image: image-registry.openshift-image-registry.svc:5000/agma-spike/praxis-ai-semantic@sha256:5450db6a5aa8de2e2192faf8ab9147cdfac237d9fcf13611d8a0bf502a0fe1c9
+              imagePullPolicy: IfNotPresent
               args: ["--config", "/etc/praxis/single.yaml"]
               ports:
                 - name: http
@@ -56,6 +58,11 @@ items:
                   value: SIMPLE=qwen25-3b-cpu,else=gaudi-qwen3-14b
                 - name: PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL
                   value: gaudi-qwen3-14b
+                # The classifier is an in-cluster Service, so its address is
+                # private. The selector refuses private addresses unless this is
+                # set, so an operator has to opt in explicitly.
+                - name: PRAXIS_SEMANTIC_SELECTOR_ALLOW_PRIVATE
+                  value: "true"
               volumeMounts:
                 - name: config
                   mountPath: /etc/praxis

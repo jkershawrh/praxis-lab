@@ -60,6 +60,46 @@ def check(name, prompt, want_model, headers=None, model=CLIENT_MODEL):
     print(line, flush=True)
 
 
+def raw(method, payload=None, headers=None, timeout=180):
+    """Send one request with an arbitrary method; return (status, json, text)."""
+    body = json.dumps(payload).encode() if payload is not None else None
+    hdrs = {"Content-Type": "application/json"}
+    hdrs.update(headers or {})
+    req = urllib.request.Request(API, data=body, headers=hdrs, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status, data = resp.status, resp.read()
+    except urllib.error.HTTPError as err:
+        status, data = err.code, err.read()
+    except Exception as err:  # noqa: BLE001 - surface anything as a failure
+        return None, None, f"{type(err).__name__}: {err}"
+    text = data[:300].decode("utf-8", "replace")
+    try:
+        parsed = json.loads(data) if data else None
+    except ValueError:
+        parsed = None
+    return status, parsed, text
+
+
+def check_no_non_post_completion(method, payload=None):
+    """A request that is not a POST must never come back as a completion.
+
+    `model_selection` only classifies POST bodies, so a non-POST request never
+    reaches the selector. The test asserts that this cannot be used to obtain a
+    completion without routing - in particular, one served by the accelerator
+    model. It does not care which status the rejection uses.
+    """
+    status, parsed, text = raw(method, payload, {"X-Gateway-Model-Name": LARGE})
+    completed = bool(status == 200 and isinstance(parsed, dict) and parsed.get("choices"))
+    name = f"{method} chat request returns no completion"
+    ok = not completed
+    line = f"{'PASS' if ok else 'FAIL'}  {name}: status={status} completion={completed}"
+    if not ok:
+        line += f"  {text}"
+        failures.append(name)
+    print(line, flush=True)
+
+
 def main():
     global API
 
@@ -123,6 +163,16 @@ def main():
         # it. This is the property respect_client mode does not have.
         check("request without a model is still selected and served",
               SIMPLE_PROMPT, SMALL, model=None)
+
+        # The escape hatch a client would try if it knew routing runs on POST
+        # bodies: use another method with the same body. No method may yield a
+        # completion that the selector did not choose.
+        check_no_non_post_completion("GET")
+        check_no_non_post_completion(
+            "PUT",
+            {"messages": [{"role": "user", "content": REASONING_PROMPT}], "max_tokens": 8,
+             "model": CLIENT_MODEL},
+        )
     else:
         # Shim is at zero replicas, so the selector's call fails and it returns
         # its configured default model. The request must still be served.

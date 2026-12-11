@@ -144,28 +144,46 @@ guarded with method/path `conditions`.
 The seam was implemented and measured, so this is no longer a projection.
 `patch/semantic-http-selector.patch` adds a `SemanticModelSelector` over the
 existing sub-request client, behind a `semantic-http-selector` cargo feature
-(unset build unchanged). Built from upstream `main` (`9c9ffd6`) as
-`sha256:1b4df2da12e89e95ddcb0df7d01398d238c98694f7914711c5689644a138fc32`,
-deployed as `praxis/single.yaml`
+(unset build unchanged). Built from upstream `main` at the commit pinned by
+`PRAXIS_REF` (`9c9ffd6d3bcec95599d89df8f847a7bb7c2cf2eb`) as
+`sha256:5450db6a5aa8de2e2192faf8ab9147cdfac237d9fcf13611d8a0bf502a0fe1c9`,
+deployed by digest as `praxis/single.yaml`
 (`model_selection` `auto_route` → `router` → `load_balancer`, no rewrite
 filter).
 
-Measured, `make verify-single` 5/5 and `make verify-single-degraded` 2/2:
+Measured, `make verify-single` 7/7 and `make verify-single-degraded` 2/2:
 
 - short factual prompt → `qwen25-3b-cpu`; proof prompt → `gaudi-qwen3-14b`;
 - a forged `X-Gateway-Model-Name` and a forged body `model` are both ignored;
 - a request that supplies no `model` is still selected and served;
 - with the classifier at zero, requests are served on the default model and a
-  forged header still cannot divert them.
+  forged header still cannot divert them;
+- `GET` and `PUT /v1/chat/completions` with a forged header yield no completion.
 
 The mechanism is the phase boundary above, confirmed by the run: the selector's
 stamp is applied at `pipeline.rs:181` before the main request phase, so `router`
 in the same chain reads it. The two-stage split was never a design limit — only
 `http_callout`'s pending-channel timing.
 
+Two properties were added to the seam because a prototype that calls a private
+endpoint should not do so silently: the classifier address policy is
+env-controlled and **defaults to refusing private addresses**
+(`PRAXIS_SEMANTIC_SELECTOR_ALLOW_PRIVATE`), and each decision increments
+`praxis_semantic_selector_decisions_total{outcome}` as `mapped`, `fallback`,
+`unmapped`, or `unavailable`, so a routing shift is visible instead of silent.
+
+**The residual gap, measured.** `model_selection` only classifies POST bodies and
+a route cannot be scoped by method (`RouteRaw` has no `methods`;
+`deny_unknown_fields` rejects one), so a non-POST request keeps the client's
+routing header and the router honours it: Praxis forwards the request to the
+backend the client named (`via: 1.1 praxis`) and that backend answers
+`405 Method Not Allowed` (`Server: uvicorn`). The client-controlled outcome is
+*which backend receives an unservable request*, not any inference or data. That
+is narrower than "bypasses selection and gets a completion", and still a gap.
+
 **Decision unchanged.** The one-hop path is a lab result, not a shipping one: no
 published image carries `semantic-http-selector`, so it still requires a custom
-build, and its residual gap (non-chat requests bypass selection and keep client
-headers) must be closed first. Retain the two-stage spike as the reproducible
-record; retire both it and this patch when a published image carries the
-selector.
+build, and non-POST requests remain client-steerable (to a `405`) until routes
+can be method-scoped or the selector covers every method. Retain the two-stage
+spike as the reproducible record; retire both it and this patch when a published
+image carries the selector.

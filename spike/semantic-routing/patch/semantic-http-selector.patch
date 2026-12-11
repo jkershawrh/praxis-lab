@@ -32,10 +32,10 @@ index ea8c7dc..1b90613 100644
  pub use model_to_provider::ModelToProviderFilter;
 diff --git a/filters/src/inference/semantic_http_selector.rs b/filters/src/inference/semantic_http_selector.rs
 new file mode 100644
-index 0000000..a676308
+index 0000000..c36f575
 --- /dev/null
 +++ b/filters/src/inference/semantic_http_selector.rs
-@@ -0,0 +1,259 @@
+@@ -0,0 +1,437 @@
 +// SPDX-License-Identifier: Apache-2.0
 +// Copyright (c) 2026 Praxis Contributors
 +
@@ -63,16 +63,23 @@ index 0000000..a676308
 +//!   every answer take the fallback model.
 +//! - `PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL` — model used when the classifier
 +//!   fails, times out, or answers with an unmapped label.
++//! - `PRAXIS_SEMANTIC_SELECTOR_ALLOW_PRIVATE` — allow the classifier URL to
++//!   resolve to a private address. Off by default, so a deployment has to opt in
++//!   to in-cluster classifier endpoints.
 +//!
 +//! Failure is open by design: a classifier outage must not take the gateway down.
 +//! The request then takes the default model, and the choice is logged without any
-+//! request content.
++//! request content. Every decision increments
++//! `praxis_semantic_selector_decisions_total` with one of `mapped`, `fallback`,
++//! `unmapped`, or `unavailable` in the `outcome` label, so an operator can see
++//! whether routing is being decided by the classifier or by a fallback.
 +
 +use std::{sync::Arc, time::Duration};
 +
 +use async_trait::async_trait;
 +use bytes::Bytes;
 +use http::{HeaderMap, HeaderValue};
++use metrics::counter;
 +use praxis_ai_apis::{callout_target::AddressPolicy, subrequest};
 +use praxis_core::subrequest::{
 +    FrameworkHeaders, SubRequest, SubRequestClient, SubRequestConnector, SubRequestConnectorOptions, SubResponse,
@@ -91,12 +98,26 @@ index 0000000..a676308
 +pub const MAP_ENV: &str = "PRAXIS_SEMANTIC_SELECTOR_MAP";
 +/// Environment variable holding the fallback model.
 +pub const DEFAULT_MODEL_ENV: &str = "PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL";
++/// Environment variable allowing a private classifier address.
++pub const ALLOW_PRIVATE_ENV: &str = "PRAXIS_SEMANTIC_SELECTOR_ALLOW_PRIVATE";
 +
 +/// Ceiling on the classifier response body.
 +const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 +
 +/// Label used inside [`MAP_ENV`] for "any label not listed".
 +const FALLBACK_LABEL: &str = "else";
++
++/// Counter of selector decisions, labelled by outcome.
++const METRIC_DECISIONS: &str = "praxis_semantic_selector_decisions_total";
++
++/// Outcome: the label matched a configured mapping entry.
++const OUTCOME_MAPPED: &str = "mapped";
++/// Outcome: the label was unrecognised and the `else` entry applied.
++const OUTCOME_FALLBACK: &str = "fallback";
++/// Outcome: the label was unrecognised and there was no `else` entry.
++const OUTCOME_UNMAPPED: &str = "unmapped";
++/// Outcome: classification produced no label at all.
++const OUTCOME_UNAVAILABLE: &str = "unavailable";
 +
 +/// Selects a model by asking an HTTP classifier what kind of prompt it is.
 +pub struct HttpSemanticSelector {
@@ -110,6 +131,8 @@ index 0000000..a676308
 +    mapping: Vec<(String, String)>,
 +    /// Model used whenever classification produces no usable label.
 +    default_model: String,
++    /// Whether the classifier URL may resolve to a private address.
++    allow_private: bool,
 +}
 +
 +impl HttpSemanticSelector {
@@ -132,6 +155,7 @@ index 0000000..a676308
 +            return None;
 +        };
 +        let mapping = parse_mapping(std::env::var(MAP_ENV).ok().as_deref());
++        let allow_private = parse_bool(std::env::var(ALLOW_PRIVATE_ENV).ok().as_deref());
 +
 +        praxis_tls::provider::install();
 +        let connector = SubRequestConnector::with_options(SubRequestConnectorOptions {
@@ -144,6 +168,7 @@ index 0000000..a676308
 +            url = %url,
 +            timeout_ms = timeout.as_millis(),
 +            labels = mapping.len(),
++            allow_private,
 +            "semantic selector configured"
 +        );
 +
@@ -153,23 +178,8 @@ index 0000000..a676308
 +            client: SubRequestClient::with_max_response_bytes(connector, MAX_RESPONSE_BYTES),
 +            mapping,
 +            default_model,
++            allow_private,
 +        })
-+    }
-+
-+    /// Resolve a classifier label to a model, falling back to the default.
-+    fn model_for(&self, label: Option<&str>) -> &str {
-+        let Some(label) = label else {
-+            return &self.default_model;
-+        };
-+        self.mapping
-+            .iter()
-+            .find(|(candidate, _)| candidate.eq_ignore_ascii_case(label))
-+            .or_else(|| {
-+                self.mapping
-+                    .iter()
-+                    .find(|(candidate, _)| candidate == FALLBACK_LABEL)
-+            })
-+            .map_or(self.default_model.as_str(), |(_, model)| model.as_str())
 +    }
 +
 +    /// POST the body to the classifier and read the top label.
@@ -178,10 +188,7 @@ index 0000000..a676308
 +    /// a body without a string `label`.
 +    async fn classify(&self, body: Vec<u8>) -> Option<String> {
 +        let mut headers = HeaderMap::new();
-+        headers.insert(
-+            http::header::CONTENT_TYPE,
-+            HeaderValue::from_static("application/json"),
-+        );
++        headers.insert(http::header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
 +        let request = SubRequest {
 +            method: http::Method::POST,
 +            uri: http::Uri::default(),
@@ -197,7 +204,7 @@ index 0000000..a676308
 +            .execute_url(
 +                &self.url,
 +                request,
-+                subrequest::address_policy_hook(AddressPolicy::from_allow_private(true)),
++                subrequest::address_policy_hook(AddressPolicy::from_allow_private(self.allow_private)),
 +                subrequest::UrlResolutionPolicy::OperatorCached,
 +                self.timeout,
 +                MAX_RESPONSE_BYTES,
@@ -209,7 +216,7 @@ index 0000000..a676308
 +            Err(error) => {
 +                warn!(error = %error, "semantic selector call failed");
 +                return None;
-+            }
++            },
 +        };
 +
 +        if !(200..300).contains(&response.status) {
@@ -217,7 +224,13 @@ index 0000000..a676308
 +            return None;
 +        }
 +
-+        let parsed: Value = serde_json::from_slice(&response.body).ok()?;
++        let parsed: Value = match serde_json::from_slice(&response.body) {
++            Ok(parsed) => parsed,
++            Err(error) => {
++                warn!(error = %error, "semantic selector answered with invalid JSON");
++                return None;
++            },
++        };
 +        parsed.get("label")?.as_str().map(ToOwned::to_owned)
 +    }
 +}
@@ -231,9 +244,46 @@ index 0000000..a676308
 +    ) -> Result<String, Rejection> {
 +        let body = serde_json::to_vec(&Value::Object(request.clone())).unwrap_or_default();
 +        let label = self.classify(body).await;
-+        debug!(label = label.as_deref().unwrap_or("<none>"), "semantic selector answered");
-+        Ok(self.model_for(label.as_deref()).to_owned())
++        debug!(
++            label = label.as_deref().unwrap_or("<none>"),
++            "semantic selector answered"
++        );
++
++        let (model, outcome) = resolve_model(&self.mapping, &self.default_model, label.as_deref());
++        if outcome == OUTCOME_UNMAPPED {
++            warn!(
++                label = label.as_deref().unwrap_or("<none>"),
++                "semantic selector returned an unmapped label; using the default model"
++            );
++        }
++        counter!(METRIC_DECISIONS, "outcome" => outcome).increment(1);
++
++        Ok(model.to_owned())
 +    }
++}
++
++/// Resolve a classifier label to a model and the outcome that chose it.
++///
++/// Pure so the mapping rules are unit-testable without a classifier: exact
++/// matches win, then the `else` entry, then the configured default.
++fn resolve_model<'a>(
++    mapping: &'a [(String, String)],
++    default_model: &'a str,
++    label: Option<&str>,
++) -> (&'a str, &'static str) {
++    let Some(label) = label else {
++        return (default_model, OUTCOME_UNAVAILABLE);
++    };
++    if let Some((_, model)) = mapping
++        .iter()
++        .find(|(candidate, _)| candidate.eq_ignore_ascii_case(label))
++    {
++        return (model.as_str(), OUTCOME_MAPPED);
++    }
++    if let Some((_, model)) = mapping.iter().find(|(candidate, _)| candidate == FALLBACK_LABEL) {
++        return (model.as_str(), OUTCOME_FALLBACK);
++    }
++    (default_model, OUTCOME_UNMAPPED)
 +}
 +
 +/// Parse `LABEL=model,...` into ordered pairs; later entries win.
@@ -275,6 +325,14 @@ index 0000000..a676308
 +        .unwrap_or(Duration::from_millis(DEFAULT_MS))
 +}
 +
++/// Parse an environment boolean; only an explicit affirmative is true.
++fn parse_bool(raw: Option<&str>) -> bool {
++    matches!(
++        raw.map(|value| value.trim().to_ascii_lowercase()).as_deref(),
++        Some("1" | "true" | "yes" | "on")
++    )
++}
++
 +/// Factory shim with the same shape as every other filter registration.
 +///
 +/// `register_filters!` expects a `Type::from_config` path. Keeping that shape
@@ -293,6 +351,126 @@ index 0000000..a676308
 +            Some(selector) => super::ModelSelectionFilter::from_config_with_selector(config, Arc::new(selector)),
 +            None => super::ModelSelectionFilter::from_config(config),
 +        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// Shorthand for parsing a mapping out of a raw string.
++    fn parsed(raw: &str) -> Vec<(String, String)> {
++        parse_mapping(Some(raw))
++    }
++
++    /// Build the canonical two-label map used by the resolution tests.
++    fn sample_mapping() -> Vec<(String, String)> {
++        parsed("SIMPLE=small, REASONING=large")
++    }
++
++    #[test]
++    fn mapping_parses_pairs_and_trims() {
++        assert_eq!(
++            parsed(" simple = small , complex=large "),
++            vec![
++                ("simple".to_owned(), "small".to_owned()),
++                ("complex".to_owned(), "large".to_owned()),
++            ]
++        );
++    }
++
++    #[test]
++    fn mapping_skips_malformed_and_empty_entries() {
++        assert_eq!(
++            parsed("noequals,=model,label=,, good=one"),
++            vec![("good".to_owned(), "one".to_owned())]
++        );
++    }
++
++    #[test]
++    fn mapping_later_entry_wins_case_insensitively() {
++        assert_eq!(
++            parsed("Simple=first, simple=second"),
++            vec![("simple".to_owned(), "second".to_owned())]
++        );
++    }
++
++    #[test]
++    fn mapping_of_unset_is_empty() {
++        assert!(parse_mapping(None).is_empty());
++    }
++
++    #[test]
++    fn label_matches_are_case_insensitive() {
++        let mapping = sample_mapping();
++        assert_eq!(
++            resolve_model(&mapping, "fallback", Some("simple")),
++            ("small", OUTCOME_MAPPED)
++        );
++    }
++
++    #[test]
++    fn unrecognised_label_uses_else_entry() {
++        let mapping = parsed("SIMPLE=small, else=medium");
++        assert_eq!(
++            resolve_model(&mapping, "fallback", Some("REASONING")),
++            ("medium", OUTCOME_FALLBACK)
++        );
++    }
++
++    #[test]
++    fn unrecognised_label_without_else_uses_default() {
++        let mapping = sample_mapping();
++        assert_eq!(
++            resolve_model(&mapping, "fallback", Some("NEITHER")),
++            ("fallback", OUTCOME_UNMAPPED)
++        );
++    }
++
++    #[test]
++    fn missing_label_uses_default() {
++        let mapping = sample_mapping();
++        assert_eq!(
++            resolve_model(&mapping, "fallback", None),
++            ("fallback", OUTCOME_UNAVAILABLE)
++        );
++    }
++
++    #[test]
++    fn empty_mapping_sends_every_label_to_default() {
++        assert_eq!(
++            resolve_model(&[], "fallback", Some("simple")),
++            ("fallback", OUTCOME_UNMAPPED)
++        );
++    }
++
++    #[test]
++    fn timeout_accepts_milliseconds_and_seconds() {
++        assert_eq!(parse_timeout(Some("500ms")), Duration::from_millis(500));
++        assert_eq!(parse_timeout(Some("3s")), Duration::from_millis(3_000));
++        assert_eq!(parse_timeout(Some("3")), Duration::from_millis(3_000));
++        assert_eq!(parse_timeout(Some(" 2s ")), Duration::from_millis(2_000));
++    }
++
++    #[test]
++    fn timeout_defaults_when_absent_zero_or_invalid() {
++        let default = Duration::from_millis(2_000);
++        assert_eq!(parse_timeout(None), default);
++        assert_eq!(parse_timeout(Some("  ")), default);
++        assert_eq!(parse_timeout(Some("0s")), default);
++        assert_eq!(parse_timeout(Some("soon")), default);
++        assert_eq!(parse_timeout(Some("1.5s")), default);
++    }
++
++    #[test]
++    fn allow_private_requires_an_explicit_affirmative() {
++        for value in ["1", "true", "TRUE", " yes ", "on"] {
++            assert!(parse_bool(Some(value)), "{value} should parse as true");
++        }
++        for value in ["", "0", "false", "no", "off", "nope"] {
++            assert!(!parse_bool(Some(value)), "{value} should parse as false");
++        }
++        assert!(!parse_bool(None));
 +    }
 +}
 diff --git a/filters/src/register.rs b/filters/src/register.rs
