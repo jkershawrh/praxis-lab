@@ -1060,6 +1060,20 @@ and the `model` field in the body is **not** used for routing or authorisation â
 the path is. Either id (`granite-31-8b-maas` or
 `publishers/ai-models/models/granite-31-8b-maas`) is accepted in the body.
 
+A detail worth knowing when reading `oc get`: the `LLMInferenceService`
+advertises **three** addresses, root first, and only the middle one works as a
+chat `base_url` â€”
+
+```
+https://<gw>/                                                # 404 on /v1/chat/completions
+https://<gw>/ai-models/granite-31-8b-maas                    # 200
+https://<gw>/publishers/ai-models/models/granite-31-8b-maas   # 403 (policy keys on publishers/ai-models)
+```
+
+while `MaaSModelRef.status.endpoint` and `GET /v1/models`'s `url` show only the
+root. `oc get llmisvc` happens to print the working one, which is why the
+mismatch is easy to miss.
+
 The 403 on the publisher-prefixed path is worth reading precisely: the request
 *routed* and the subscription rejected it, because the policy's model key is
 derived from the path's publisher namespace (`publishers/ai-models`) rather than
