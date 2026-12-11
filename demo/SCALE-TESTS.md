@@ -1,0 +1,221 @@
+# Scale tests: where this stack bends
+
+Run 2026-12-11 on `rhgaudi3s2`, against the live demo chain. Every number here
+was measured; inferences are labelled as such. This is a **lab measurement on a
+shared node**, not a benchmark, and not a capacity plan.
+
+Read `README.md` for what the chain is. This file answers three questions:
+where the bottleneck is, what each fix costs, and which knobs actually move.
+
+---
+
+## Method
+
+- **Black box.** vLLM `/metrics` is not scrapeable (KServe NetworkPolicy —
+  empty reply on the pod IP) and every Praxis admin path 404s on the deployed
+  build, so nothing below comes from an internal counter. It is all client-side
+  wall clock plus `oc adm top`.
+- **Client:** `curl` from a pod in `redhat-ai-gateway-infra`, in parallel, one
+  process per request. That pod is capped at **0.5 CPU / 256 MiB** and
+  `ulimit -n 1024` — a real limit on the load generator, noted where relevant.
+- **Unique prompt per request.** llm-d-sc runs `LLM_D_SC_CACHE=exact`; reusing a
+  prompt measures the cache, not the stack.
+- **Model verified per request.** The response body `model` was recorded for
+  every call, so a misroute cannot hide inside an aggregate.
+- **Warm-up first.** The first request after an idle period can fail (see
+  Traps), so each run begins with one throwaway request.
+
+Tables show **batch throughput** = requests ÷ wall clock of the whole batch.
+That is not per-request `1/latency`; the two differ under concurrency.
+
+## The matrix
+
+Same script, same session, `max_tokens=32`, prompts that route deterministically
+(32/32 correct model at concurrency), all HTTP 200.
+
+**`SIMPLE` → `qwen25-3b-maas` → CPU**
+
+| Concurrency | mean | p50 | p95 | max | batch rps |
+|---|---|---|---|---|---|
+| 1 | 2.19 s | 2.19 | 2.19 | 2.19 | 0.46 |
+| 8 | 3.00 s | 3.03 | 3.03 | 3.03 | 2.64 |
+| 16 | 3.91 s | 3.87 | 4.06 | 4.06 | **3.94** |
+| 32 | 6.08 s | 5.93 | 7.75 | 12.20 | 2.62 |
+
+**`else` → `granite-31-8b-maas` → Intel accelerator**
+
+| Concurrency | mean | p50 | p95 | max | batch rps |
+|---|---|---|---|---|---|
+| 1 | 0.39 s | 0.39 | 0.39 | 0.39 | 2.58 |
+| 8 | 1.18 s | 1.17 | 1.18 | 1.23 | 6.49 |
+| 32 | 0.86 s | 0.89 | 1.10 | 1.30 | 24.62 |
+| 64 | 1.49 s | 1.45 | 1.83 | 1.90 | 33.69 |
+| 128 | 1.51 s | 1.40 | 2.40 | 3.40 | **37.65** |
+
+Earlier runs the same day, same method, were faster and slower in both
+directions: accelerator **32.6 rps @64** and **58.3 rps @128**; CPU
+**0.61–0.84 rps @8–32**. That spread is real — the node is shared — and is
+why every claim below is a range or a shape, not a single figure.
+
+## Where the bottleneck is
+
+### 1. The CPU model is the wall — and it is not the quota
+
+The `SIMPLE` branch tops out around **3–4 rps** and its p50 triples between 16
+and 32 concurrent. Three independent observations say the limit is vLLM decode
+on CPU, not Kubernetes:
+
+- **Bypassing Praxis changes nothing.** Direct-to-gateway CPU requests took
+  12–14 s at 8 concurrent, the same as through Praxis. The proxy is not the
+  cause.
+- **The pod is not throttled.** Its cgroup shows `nr_throttled` unchanged
+  across a sustained burst, while `oc adm top` shows it going from ~11 to
+  **~21 cores**.
+- **The quota is not in play.** It requests 8 CPU, limits 32, and used more than
+  its request.
+
+So `--enforce-eager` CPU decode is simply slow, and adding concurrency past the
+16-slot ceiling buys queueing rather than throughput: batch rps *falls* from
+3.94 @16 to 2.62 @32 while max latency doubles.
+
+### 2. The accelerator is still climbing at 128 — the next ceiling is the 16-slot batch
+
+Throughput rises 24.6 → 33.7 → 37.7 rps across 32/64/128, while latency stays
+flat at ~1.5 s mean. Nothing upstream is working hard (gateway proxy ~27
+millicores, Praxis ~10 millicores).
+
+*Inference, not measurement:* at 128 concurrent with 1.5 s mean, average
+in-flight is ~73 requests against `--max-num-seqs=16`. The request time is
+therefore mostly **queue**, and the engine is running 16 sequences at a time.
+That makes `--max-num-seqs` the lever for more accelerator throughput — worth
+testing, not asserted.
+
+### 3. Praxis is not the bottleneck at any measured load
+
+It delivered 37.7 rps end to end at 128 concurrent (58.3 in an earlier run) and
+its CPU sat at ~10 millicores. It is I/O-bound; the default `threads: 2`
+(the startup log prints `threads=2`; the config does not set it) is adequate
+here. Raising it is not the first thing to try.
+
+### 4. The shim and llm-d-sc are not the bottleneck
+
+Shim alone at 64 concurrent: **0.15 s mean, 0.40 s p95, ~130–200 rps** — an
+order of magnitude above the accelerator and ~50× above the CPU pool. Its
+0.5-CPU limit is ample. llm-d-sc is likewise not exercised (see the
+batch-sensitivity caveat below, which is a correctness issue, not throughput).
+
+### 5. The gateway is not throughput-limited — it is the reliability limit
+
+At 128 concurrent the `istio-proxy` used ~27 millicores of a 2-CPU limit. But
+it is where requests fail: see **Idle 500s** under Traps. Any load test longer
+than a few minutes must retry once or it will count Envoy's stale connections
+as model errors.
+
+### 6. The node is over-committed on paper, under-used in practice
+
+CPU **requests are 99% of allocatable** (285.6 of 287.5 cores) and limits 184%.
+Actual use is low — the CPU model burst to 21 cores without throttling. The
+practical consequence is *variance*: a neighbour's burst moves this stack's
+numbers by 1.5–5×, which is exactly what the two CPU runs show (0.6 vs 3.9
+rps). Treat any single run as one sample from that distribution.
+
+### 7. The quota is a throttle that looks like a bottleneck
+
+`maas-unlimited` is **1,000,000 tokens/hour**. One accelerator request at
+`max_tokens=32` billed **132 tokens** (100 prompt + 32 completion). At the
+measured 38 rps that is ~5,000 tokens/s ≈ **18M tokens/hour**, so the key is
+exhausted in roughly **3 minutes** of full-tilt load. A longer run will start
+returning 429s and look like a stack limit. It is not.
+
+## Tradeoffs
+
+| Choice | You gain | You pay |
+|---|---|---|
+| `SIMPLE` → CPU | Frees the accelerator for hard prompts; no accelerator request at all | The "simple" path is the **slow** path: 2.19 s vs 0.39 s single, ~10× less throughput at load. The label describes the prompt, not the latency. |
+| Four labels → two models | One cheap tier, one capable tier; `MEDIUM`/`COMPLEX`/`REASONING` share capacity | No differentiation inside the accelerator tier; a 14B rung exists only as an unapplied annex |
+| `--max-num-seqs=16` | Bounded memory; predictable batch | Caps concurrency per engine; CPU throughput *drops* past it and accelerator throughput flattens near it |
+| Classifier on CPU, cheap | No accelerator for routing; ~0.15 s per call | Near a decision boundary the label is batch-sensitive (34/26 pool split, below) |
+| Single replica of everything | Simple, cheap, easy to reason about | No HA; a rollout is a cold start (~2.6 s first request); no headroom for a second model |
+| Exact-match classifier cache | Repeated prompts are free and perfectly stable | A load test with repeated prompts measures the cache; numerically identical prompts can hide routing bugs |
+
+## Levers
+
+Exact names as deployed. None of these were changed during the tests below
+except where stated — this is the list of things worth trying, not a record of
+improvements.
+
+| Lever | Current | What it changes | Cost / risk |
+|---|---|---|---|
+| `PRAXIS_SEMANTIC_SELECTOR_MAP` | `SIMPLE=…qwen…,else=…granite…` | Which pool a label goes to; a config change, not a rebuild | A wrong map silently sends everything to one pool |
+| `PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL` | granite | Where an unavailable classifier lands (degrades *up*) | Costs accelerator capacity when the shim is down |
+| `PRAXIS_SEMANTIC_SELECTOR_TIMEOUT` | 2 s | How long Praxis waits for a label | Lower = more fallbacks under classifier load |
+| `runtime.threads` (Praxis) | 2 (default) | Proxy worker threads | Not the current limit; measure after fixing the CPU pool |
+| Praxis CPU request/limit | 100m / 2 | Burst room for TLS + proxy | Scheduler pressure on a 99%-committed node |
+| Shim replicas / CPU limit | 1 / 500m | Classification throughput | Already ~50× headroom vs the CPU pool |
+| `LLM_D_SC_CACHE` | `exact` | Removes repeat-classification cost | Makes repeated-prompt tests meaningless |
+| `RAYON_NUM_THREADS` (llm-d-sc) | 4 | Classifier CPU parallelism | Contends with the rest of the node |
+| `--max-num-seqs` (both LLMIS) | 16 | Engine batch width — the first thing to raise for accelerator throughput | More KV memory, worse tail latency; **not yet tested** |
+| `--max-model-len` | 4096 | Context ceiling | Memory per sequence |
+| `--gpu-memory-utilization` | 0.60 (CPU model) | KV cache size | OOM / preemption if raised blindly |
+| `--enforce-eager` (CPU model) | on | Removes graph capture | Turning it off is the only obvious CPU decode lever; untested on this image |
+| Subscription `tokenRateLimits` | 1M / 1h | Removes the 3-minute quota wall | Weakens the 429 demo beat — use the metered subscription for that |
+| Accelerator replicas | 8 allocatable, **7 held** | More `granite` replicas | Nothing can be added without freeing one; verify before planning |
+
+The highest-value "lever" is not a knob: **make vLLM metrics scrapeable**.
+Queue depth and TTFT are the two signals that would turn every inference above
+into a measurement, and neither is reachable today.
+
+## Traps that will corrupt a load test
+
+1. **Idle 500s at the gateway.** After ~80 s idle, **9 of 16** first-burst
+   requests returned a bare `500 Internal Server Error.`, then the next two
+   bursts were clean. A single request after idle also 500'd once, and 200'd
+   another time (in 4.5 s — the cold path). It is intermittent, not
+   deterministic. Evidence: the gateway access log shows `500 - -` with **no
+   upstream host and no response flag**; Authorino logged the same request IDs
+   as *authorized*; `payload-pre-processing` never logged them. So the failure
+   sits between auth and ext_proc — most likely a stale gRPC connection to
+   `payload-pre-processing` after idle. That attribution is inferred, not
+   proven. **Always warm up and retry a 500 once**; otherwise it looks like the
+   model failing under load.
+2. **Quota, not capacity.** 1M tokens/hour ≈ 3 minutes at 38 rps. A 429 in a
+   long run is the subscription, not the stack.
+3. **The classifier cache.** `LLM_D_SC_CACHE=exact` makes repeated prompts
+   free. Vary the suffix every request.
+4. **Borderline labels flip under batching.** "Design a cache." variants
+   classified `MEDIUM` **20/20 sequentially**, but in one 32-concurrent burst
+   split **34 to `qwen` / 26 to `granite`** — and each response still said 200.
+   The five demo prompts were stable **32/32** in the same test, so the demo is
+   safe; a load test with arbitrary text is not. Always record the response
+   `model`, never assume the branch.
+5. **The load generator is capped.** The `maas-api` pod is 0.5 CPU / 256 MiB,
+   `ulimit -n 1024`, and **`/tmp` is read-only** — `curl -o /tmp/...` fails and
+   reports `000`, which reads like a network error. Stream to `/dev/null` or
+   hold the body in a variable.
+6. **Run-to-run variance of 1.5–5×** on a shared, 99%-requested node. Report
+   ranges and shapes, and re-run the control.
+7. **No internal metrics.** vLLM `/metrics` is blocked; Praxis admin endpoints
+   all 404. Everything here is black box by necessity.
+
+## What this does not claim
+
+- No p95 at production load, no throughput guarantee, no capacity plan.
+- One node, one replica per component, one tenant, 32 output tokens per request.
+- The accelerator ceiling at 128 concurrent was not found; it was still rising.
+- `--max-num-seqs` and `--enforce-eager` are suggested levers; they were **not**
+  changed or measured.
+- The idle-500 root cause is an inference from logs, not a reproduced mechanism.
+- Numbers measured from a pod, not through the demo console's Route. Re-measure
+  through whatever path the demo actually uses.
+
+## Reproduce
+
+```sh
+# inside the cluster, from a pod that has curl
+PROMPT=cpu   ./probe.sh praxis 16 16 32     # SIMPLE branch, 16 concurrent
+PROMPT=accel ./probe.sh praxis 128 128 32   # else branch
+MAAS_API_KEY=... ./probe.sh direct 256 256 32  # bypass Praxis
+```
+
+See `load/README.md` for the exact `oc exec` invocation and the rules the
+harness enforces.

@@ -143,6 +143,18 @@ the shim pod was still terminating (a few seconds after `scale --replicas=0`)
 returned **500** once. Steady-state absence is a clean fallback; the transition
 window is not. That is recorded here rather than smoothed over.
 
+### Under load
+
+Concurrency was measured separately; see `SCALE-TESTS.md`. The headline: the
+**CPU pool is the wall** (~2.2 s single, ~3–4 rps at best) while the accelerator
+kept climbing to **37.7 rps at 128 concurrent** with latency flat at ~1.5 s.
+Praxis and the classifier were not the limiting hop at any measured load.
+
+Two things worth knowing before quoting those numbers: the `SIMPLE` label
+describes the prompt, not the latency — it is the *slow* branch — and after
+~80 s idle the gateway can return `500` on a fraction of the first burst
+(measured 9/16 once), which is a stale internal connection, not load.
+
 ## Running it
 
 Prerequisites:
