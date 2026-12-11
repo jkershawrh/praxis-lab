@@ -15,6 +15,9 @@
 #   - the chat template    /mnt/models/chat_template_nothink.jinja
 #   - the vLLM args        --dtype=bfloat16 --max-model-len=16384 --max-num-seqs=16
 #   - the accelerator      habana.ai/gaudi: 1
+#     (That key, the image name and /var/log/habana_logs are the scheduler's
+#      own identifiers and must be literal. In prose this is an Intel
+#      accelerator; the strings below are not a product statement.)
 #
 # Different, for MaaS:
 #   - `--enable-force-include-usage`: MaaS meters `usage.total_tokens`, which
