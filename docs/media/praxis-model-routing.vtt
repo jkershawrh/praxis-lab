@@ -1,0 +1,91 @@
+WEBVTT
+
+00:00:00.100 --> 00:00:05.750
+[Music builds]
+
+00:00:10.249 --> 00:00:13.140
+When applications call AI models, each team could
+
+00:00:13.167 --> 00:00:16.100
+build its own routing logic. Praxis gives them
+
+00:00:16.160 --> 00:00:18.980
+one endpoint. This lab shows how the same
+
+00:00:19.049 --> 00:00:21.460
+client sends one prompt to a CPU pool
+
+00:00:21.560 --> 00:00:23.940
+and another to an Intel accelerator.
+
+00:00:27.250 --> 00:00:34.140
+The classifier, llm-d-sc, ranks four complexity labels. Praxis
+
+00:00:34.236 --> 00:00:36.860
+maps the label to a published model and
+
+00:00:36.940 --> 00:00:41.020
+rewrites the model on the request. The Models
+
+00:00:41.047 --> 00:00:44.220
+as a Service gateway applies access and quota
+
+00:00:44.334 --> 00:00:49.340
+before forwarding it to inference. The application sends
+
+00:00:49.380 --> 00:00:52.460
+the same client model value each time.
+
+00:00:54.456 --> 00:00:56.900
+First, let's ask for the capital of Portugal.
+
+00:00:57.060 --> 00:01:00.020
+The console checks the classifier separately with the
+
+00:01:00.100 --> 00:01:06.340
+same prompt. It reports Simple. Praxis selects Qwen,
+
+00:01:06.360 --> 00:01:09.460
+the response names that same model, and Lisbon
+
+00:01:09.500 --> 00:01:11.700
+comes back from the CPU pool.
+
+00:01:15.320 --> 00:01:18.460
+Now let's ask for a microservices design. The
+
+00:01:18.518 --> 00:01:24.140
+classifier reports Complex. Praxis selects IBM Granite, and
+
+00:01:24.190 --> 00:01:28.060
+Granite answers from the Intel accelerator pool. Both
+
+00:01:28.113 --> 00:01:31.500
+requests returned HTTP 200 through the same
+
+00:01:31.571 --> 00:01:36.860
+endpoint. The pool assignment follows the live lab's model configuration.
+
+00:01:40.249 --> 00:01:42.100
+That gives the platform team a single place
+
+00:01:42.153 --> 00:01:44.580
+to change which model serves each class of
+
+00:01:44.660 --> 00:01:48.260
+request. Apps keep their endpoint, while the model
+
+00:01:48.329 --> 00:01:50.500
+access rules stay with the Models as a
+
+00:01:50.550 --> 00:01:53.860
+Service gateway. You can find the demo and
+
+00:01:53.880 --> 00:01:56.740
+the routing configuration in Praxis Lab.
+
+00:02:06.900 --> 00:02:07.850
+Thanks, I’m Kersh.
+
+00:02:07.950 --> 00:02:14.900
+[Closing music]
