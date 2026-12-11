@@ -84,10 +84,14 @@ as a wrong model rather than a 200.
 
 ## Known gaps
 
-These are why this is a staging starting point, not a finished install:
+These are why this is a staging starting point, not a finished install. The
+maintained list, with status and the policies that go with it, is
+**[STAGING.md](STAGING.md)**; this is the summary:
 
 1. **The gateway's readiness probe is TCP-only.** A Praxis that is up with a
-   broken selector map reports `Ready`. The e2e script is the real check.
+   broken selector map reports `Ready`. Its admin listener is configured as
+   `127.0.0.1:9901`, which the kubelet cannot reach, so a probe cannot simply be
+   pointed at it. The e2e script is the real check.
 2. **One replica of everything, and no PDBs.** No HA; every model change is a
    short outage.
 3. **Images come from the cluster's own registry.** `praxis-ai-semantic` and

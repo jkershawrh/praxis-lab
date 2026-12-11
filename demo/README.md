@@ -204,7 +204,7 @@ Files:
 
 | File | Role |
 |---|---|
-| `install/` | the deployable form of everything below — `oc apply -k demo/install/overlays/rhgaudi3s2`; see `install/README.md` |
+| `install/` | the deployable form of everything below — `oc apply -k demo/install/overlays/rhgaudi3s2`; staging readiness and open gaps in `install/STAGING.md`; see `install/README.md` |
 | `install/base/config/single.yaml` | gateway config: selection, routing, credential injection, `runtime.upstream_ca_file` (mounted into the pod as `single.yaml`) |
 | `verify-e2e.sh` | the run above: five prompts, prints label/model/latency |
 | `maas-access.yaml` | demo superset of the lab policy, adding one `modelRef` per list (not applied to the two-model shape) |
