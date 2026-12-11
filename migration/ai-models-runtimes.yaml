@@ -48,7 +48,7 @@ spec:
 apiVersion: serving.kserve.io/v1alpha1
 kind: ServingRuntime
 metadata:
-  name: vllm-gaudi-runtime
+  name: vllm-accel-runtime
   namespace: ai-models
   labels:
     opendatahub.io/dashboard: "true"

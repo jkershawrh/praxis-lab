@@ -22,7 +22,7 @@ spec:
     model:
       modelFormat:
         name: vLLM
-      runtime: vllm-gaudi-runtime
+      runtime: vllm-accel-runtime
       storageUri: pvc://qwen3-14b-model
       args:
         - --dtype=bfloat16

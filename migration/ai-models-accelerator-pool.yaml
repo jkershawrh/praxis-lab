@@ -1,0 +1,115 @@
+# Accelerator model pool.
+#
+# Two public modelcars, one per vendor-neutral model family, both served on an
+# Intel accelerator. These are the models that were running in the retired
+# namespace and are reproducible from `registry.redhat.io`, so they cost nothing
+# to recreate — unlike the qwen3-14b weights, which needed a PVC copy.
+#
+# `granite-31-8b-accel` deliberately uses the *same weights* as
+# `granite-31-8b-cpu`: same model, one instance on CPU and one on an Intel
+# accelerator. That pair is what makes a hardware-routing story demonstrable
+# instead of rhetorical, because the only variable is the device.
+#
+# Args are unchanged from the versions that were measured serving, rather than
+# tuned during the move: --max-model-len=4096 --max-num-seqs=16.
+#
+# The `habana.ai/gaudi` resource key is the platform's own API name for the
+# accelerator; it is the one place the vendor product line appears and it is not
+# ours to rename. Everything this repository authors says "Intel accelerator".
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: granite-31-8b-accel
+  namespace: ai-models
+  labels:
+    opendatahub.io/dashboard: "true"
+    opendatahub.io/model-type: generative
+  annotations:
+    openshift.io/display-name: Granite 3.1 8B (Intel accelerator)
+    opendatahub.io/hardware-profile-name: intel-gaudi
+    opendatahub.io/hardware-profile-namespace: redhat-ods-applications
+    serving.kserve.io/deploymentMode: Standard
+spec:
+  predictor:
+    automountServiceAccountToken: false
+    minReplicas: 1
+    maxReplicas: 1
+    model:
+      modelFormat:
+        name: vLLM
+      runtime: vllm-accel-runtime
+      storageUri: oci://registry.redhat.io/rhelai1/modelcar-granite-3-1-8b-lab-v2:1.5-1747378709
+      args:
+        - --dtype=bfloat16
+        - --max-model-len=4096
+        - --max-num-seqs=16
+      resources:
+        requests:
+          cpu: "8"
+          memory: 32Gi
+          habana.ai/gaudi: "1"
+        limits:
+          cpu: "16"
+          memory: 64Gi
+          habana.ai/gaudi: "1"
+      volumeMounts:
+        - name: shm
+          mountPath: /dev/shm
+        - name: habana-logs
+          mountPath: /var/log/habana_logs
+    volumes:
+      - name: shm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 8Gi
+      - name: habana-logs
+        emptyDir: {}
+---
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: llama-31-8b-accel
+  namespace: ai-models
+  labels:
+    opendatahub.io/dashboard: "true"
+    opendatahub.io/model-type: generative
+  annotations:
+    openshift.io/display-name: Llama 3.1 8B (Intel accelerator)
+    opendatahub.io/hardware-profile-name: intel-gaudi
+    opendatahub.io/hardware-profile-namespace: redhat-ods-applications
+    serving.kserve.io/deploymentMode: Standard
+spec:
+  predictor:
+    automountServiceAccountToken: false
+    minReplicas: 1
+    maxReplicas: 1
+    model:
+      modelFormat:
+        name: vLLM
+      runtime: vllm-accel-runtime
+      storageUri: oci://registry.redhat.io/rhelai1/modelcar-llama-3-1-8b-instruct:1.5
+      args:
+        - --dtype=bfloat16
+        - --max-model-len=4096
+        - --max-num-seqs=16
+      resources:
+        requests:
+          cpu: "8"
+          memory: 32Gi
+          habana.ai/gaudi: "1"
+        limits:
+          cpu: "16"
+          memory: 64Gi
+          habana.ai/gaudi: "1"
+      volumeMounts:
+        - name: shm
+          mountPath: /dev/shm
+        - name: habana-logs
+          mountPath: /var/log/habana_logs
+    volumes:
+      - name: shm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 8Gi
+      - name: habana-logs
+        emptyDir: {}

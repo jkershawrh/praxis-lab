@@ -66,18 +66,24 @@ restricted-SCC pods cannot do). The data itself copied in full.
 
 | File | What it creates | Verified |
 |---|---|---|
-| `ai-models-runtimes.yaml` | `vllm-cpu-runtime`, `vllm-gaudi-runtime`, digest-pinned | created |
+| `ai-models-runtimes.yaml` | `vllm-cpu-runtime`, `vllm-accel-runtime`, digest-pinned | created |
 | `ai-models-qwen3-14b.yaml` | `qwen3-14b` on 1 Intel accelerator, `pvc://qwen3-14b-model` | **Ready, answered a completion** |
 | `ai-models-cpu-pool.yaml` | `qwen25-3b-cpu` (hf://), `granite-31-8b-cpu` (oci://) | **both Ready, both answered a completion** |
+| `ai-models-accelerator-pool.yaml` | `granite-31-8b-accel`, `llama-31-8b-accel` | **both Ready, both timed below** |
 | `ai-models-classifier.yaml` | `bakeoff-llm-d-sc` + preserved classifier weights | **Running, `READY` from the preserved weights** |
 
-Both pools have now answered a real completion from inside `ai-models`: one model
-on an Intel accelerator, one on CPU. That is the precondition for deleting the
-old namespace — the move is proven in the destination before the source goes
-away.
+Both pools have now answered a real completion from inside `ai-models`, and all
+five models are `READY`. That is the precondition for deleting the old namespace
+— the move is proven in the destination before the source goes away.
+
+The accelerator pool gives the demo its one-variable comparison:
+`granite-31-8b-accel` and `granite-31-8b-cpu` load the **same modelcar
+weights**, so the pool names differ and the hardware is the only other
+difference. Measured in `latency-baseline.md`: 90.9 vs 2.5 decode tok/s, ~36x.
 
 CPU proof (canary sizing, 1 core requested / 4 limit while the old namespace
-still held its 45.9 cores):
+still held its 45.9 cores; the pool now requests 8 cores and caps at 32 so the
+vLLM CPU thread pool has threads to use):
 
 ```
 POST http://qwen25-3b-cpu-predictor.ai-models.svc.cluster.local:8080/v1/chat/completions
@@ -187,7 +193,9 @@ the body. Old snapshots kept as `agma-spike-*-before.yaml`.
   resolved, so it read the path as a Hugging Face repo id. After the container
   restart the same path resolved and the model loaded. It is a race, not a spec
   error — but it means "Ready=False + HFValidationError" on an `oci://` model is
-  worth one restart before debugging.
+  worth one restart before debugging. It then hit *both* accelerator-pool
+  models on first start, and both recovered on their own restart; the pool has
+  come up cleanly since.
 - **Shrinking the CPU limit wrecks latency.** Measured on the canary: idle 9
   millicores, then a 300-token generation pinned at 4002m against a 4-core limit
   and did not finish inside 300 s. Requests and limits do different jobs here:
