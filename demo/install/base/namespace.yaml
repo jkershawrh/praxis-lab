@@ -1,0 +1,8 @@
+# The demo application namespace. `ai-models` is deliberately NOT created here:
+# it belongs to the MaaS/KServe install and the LLMInferenceService objects are
+# applied into it. Creating it in this bundle would make the bundle look like it
+# owns the model platform.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agma-spike

@@ -1,0 +1,14 @@
+# Change 1 of 2, measured separately (see ../SCALE-TESTS.md, "Two changes,
+# measured one at a time").
+#
+# vLLM's default `auto` binding picks NUMA index 0: on this node that is
+# 0-23 plus their SMT siblings 144-167, i.e. 23 physical cores. Widening to
+# 0-47 reaches NUMA node 1 as well — 48 physical cores, one thread each.
+#
+# This literal is only correct for a node whose NUMA nodes are laid out
+# 0-23/24-47 (see host-facts.md). Re-derive it per host.
+- op: add
+  path: /spec/template/containers/0/env
+  value:
+    - name: VLLM_CPU_OMP_THREADS_BIND
+      value: "0-47"

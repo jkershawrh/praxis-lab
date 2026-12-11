@@ -192,8 +192,8 @@ grey-on-grey. Avoid scrolling during beats; everything important above the fold.
 |---|---|
 | Cluster / console | `rhgaudi3s2`, console `https://console-openshift-console.apps.rhgaudi3s2.fm2aihpcsed.com/` |
 | Demo namespace | `agma-spike` (no NetworkPolicies; `restricted` SCC) |
-| Praxis | `deploy/praxis-single`, Service `praxis-single:8080`, image `image-registry.openshift-image-registry.svc:5000/agma-spike/praxis-ai-semantic@sha256:5450db6a…` |
-| Praxis config | ConfigMap `praxis-demo-config`, key **`single.yaml`** (args are `--config /etc/praxis/single.yaml`) |
+| Praxis | `install/base/praxis-single.yaml`, Service `praxis-single:8080`, image `image-registry.openshift-image-registry.svc:5000/agma-spike/praxis-ai-semantic@sha256:5450db6a…` |
+| Praxis config | ConfigMap `praxis-demo-config` (generated from `install/base/config/single.yaml`), key **`single.yaml`** (args are `--config /etc/praxis/single.yaml`) |
 | Praxis env | `PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=publishers/ai-models/models/qwen25-3b-maas,else=publishers/ai-models/models/granite-31-8b-maas`, `PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL=…granite-31-8b-maas`, `MAAS_API_KEY` from `secret/maas-api-key` |
 | Praxis TLS | `runtime.upstream_ca_file: /etc/praxis-ca/service-ca.crt`, mounted from ConfigMap `openshift-service-ca.crt`; startup log must say `upstream_ca_file=Some(...)` |
 | Classifier | `deploy/classify-shim`, Service `classify-shim:8081`, `POST /classify`, gRPC target `bakeoff-llm-d-sc.ai-models.svc:50051` |

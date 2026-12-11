@@ -1,0 +1,77 @@
+# The classifier. Praxis calls it, it calls the llm-d semantic cache, and it
+# answers with a label. Deliberately trivial: 500m/256Mi of capacity answers
+# ~130-200 rps, which is ~50x the CPU pool (see ../SCALE-TESTS.md).
+#
+# `LLM_D_SC_TARGET` points at the classifier service in `ai-models`, which this
+# bundle does not deploy — it comes with the llm-d install. That endpoint is a
+# prerequisite, not a detail: see install/README.md.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: classify-shim
+  namespace: agma-spike
+  labels:
+    app: classify-shim
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: classify-shim
+  template:
+    metadata:
+      labels:
+        app: classify-shim
+    spec:
+      # Pod-level hardening is in the live object; it is not optional dressing.
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: shim
+          image: classify-shim
+          imagePullPolicy: Always
+          env:
+            - name: LLM_D_SC_TARGET
+              value: bakeoff-llm-d-sc.ai-models.svc.cluster.local:50051
+            - name: LLM_D_SC_TIMEOUT
+              value: "2"
+          ports:
+            - name: http
+              containerPort: 8081
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+              scheme: HTTP
+            failureThreshold: 3
+            periodSeconds: 5
+            timeoutSeconds: 1
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: classify-shim
+  namespace: agma-spike
+spec:
+  selector:
+    app: classify-shim
+  ports:
+    - name: http
+      port: 8081
+      protocol: TCP
+      targetPort: http

@@ -48,6 +48,12 @@ a second pod needs an 8-core *request* and the node has ~1.9 uncommitted — so
 the script deletes the old pod once the new one is `Pending`. Do not run it
 mid-demo.
 
+The same change is now declared, not just scripted:
+`../install/overlays/rhgaudi3s2/qwen-bind.yaml` and `qwen-limit.yaml` carry it,
+and `oc diff -k ../install/overlays/rhgaudi3s2` is how you check the cluster
+still matches. `cpu-tune.sh` remains the tool for mid-experiment apply/revert;
+the overlay is what a rebuild uses.
+
 ## Summarise
 
 The output is CSV, one row per request. Wall clock of the whole batch gives

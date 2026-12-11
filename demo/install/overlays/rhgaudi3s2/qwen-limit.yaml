@@ -1,0 +1,10 @@
+# Change 2 of 2, and it only exists because of change 1.
+#
+# The stock 32-core limit is enough for the 23 cores `auto` binds. Once the
+# binding asks for 48, 32 becomes the cap: measured 90 of 159 cgroup periods
+# throttled during one 32-concurrent burst. Raising the *limit* is free (the
+# node is 184% committed on limits); raising the *request* is not, and would
+# leave the pod Pending.
+- op: replace
+  path: /spec/template/containers/0/resources/limits/cpu
+  value: "48"

@@ -1,0 +1,108 @@
+# The gateway that does the demo's actual work: ask the classifier what the
+# prompt is, write the answer into the request body, then let MaaS admit it.
+#
+# The ConfigMap is generated from config/single.yaml (the file this repo calls
+# the gateway config). The name is fixed and hash-free because the container
+# mounts it by name.
+#
+# The image has no registry host here: `praxis-ai-semantic` is resolved by the
+# overlay, because the registry is a property of the environment, not the demo.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: praxis-single
+  namespace: agma-spike
+  labels:
+    app: praxis-single
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: praxis-single
+  template:
+    metadata:
+      labels:
+        app: praxis-single
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: praxis
+          image: praxis-ai-semantic
+          imagePullPolicy: IfNotPresent
+          args:
+            - --config
+            - /etc/praxis/single.yaml
+          env:
+            - name: PRAXIS_SEMANTIC_SELECTOR_URL
+              value: http://classify-shim:8081/classify
+            - name: PRAXIS_SEMANTIC_SELECTOR_TIMEOUT
+              value: 2s
+            - name: PRAXIS_SEMANTIC_SELECTOR_MAP
+              value: SIMPLE=publishers/ai-models/models/qwen25-3b-maas,else=publishers/ai-models/models/granite-31-8b-maas
+            - name: PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL
+              value: publishers/ai-models/models/granite-31-8b-maas
+            - name: PRAXIS_SEMANTIC_SELECTOR_ALLOW_PRIVATE
+              value: "true"
+            # Never in git. Created out of band; see install/README.md.
+            - name: MAAS_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: maas-api-key
+                  key: MAAS_API_KEY
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          # TCP-only today. A process that is up with a broken selector config
+          # still reports Ready — see install/README.md "Known gaps".
+          readinessProbe:
+            tcpSocket:
+              port: http
+            failureThreshold: 3
+            periodSeconds: 5
+            timeoutSeconds: 1
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "2"
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: config
+              mountPath: /etc/praxis
+            - name: service-ca
+              mountPath: /etc/praxis-ca
+      volumes:
+        - name: config
+          configMap:
+            name: praxis-demo-config
+            defaultMode: 420
+        # Injected into every namespace by the service CA operator.
+        - name: service-ca
+          configMap:
+            name: openshift-service-ca.crt
+            defaultMode: 420
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: praxis-single
+  namespace: agma-spike
+spec:
+  selector:
+    app: praxis-single
+  ports:
+    - name: http
+      port: 8080
+      protocol: TCP
+      targetPort: http

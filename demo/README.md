@@ -204,39 +204,37 @@ Files:
 
 | File | Role |
 |---|---|
-| `praxis/maas.yaml` | gateway config: selection, routing, credential injection, `runtime.upstream_ca_file` |
+| `install/` | the deployable form of everything below — `oc apply -k demo/install/overlays/rhgaudi3s2`; see `install/README.md` |
+| `install/base/config/single.yaml` | gateway config: selection, routing, credential injection, `runtime.upstream_ca_file` (mounted into the pod as `single.yaml`) |
 | `verify-e2e.sh` | the run above: five prompts, prints label/model/latency |
 | `maas-access.yaml` | demo superset of the lab policy, adding one `modelRef` per list (not applied to the two-model shape) |
 | `maas-model-qwen3-14b.yaml` | optional third model, unapplied — see "Widening to four tiers" |
 
-The selector map that goes with `praxis/maas.yaml`:
+The selector map that goes with that config (baked into
+`install/base/praxis-single.yaml`, not the file):
 
 ```
 PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=publishers/ai-models/models/qwen25-3b-maas,else=publishers/ai-models/models/granite-31-8b-maas
 PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL=publishers/ai-models/models/granite-31-8b-maas
 ```
 
-Deployment, as executed against `deploy/praxis-single`:
+Deployment is the install bundle:
 
 ```sh
 oc create secret generic maas-api-key -n agma-spike \
   --from-literal=MAAS_API_KEY="$KEY"
 
-# The Deployment's args are `--config /etc/praxis/single.yaml`, so the key
-# inside the ConfigMap must be `single.yaml`, not `maas.yaml`.
-oc create configmap praxis-demo-config -n agma-spike \
-  --from-file=single.yaml=demo/praxis/maas.yaml
-
-oc set volume deploy/praxis-single -n agma-spike --add --overwrite \
-  --name=config --configmap-name=praxis-demo-config --mount-path=/etc/praxis
-oc set volume deploy/praxis-single -n agma-spike --add --overwrite \
-  --name=service-ca --configmap-name=openshift-service-ca.crt --mount-path=/etc/praxis-ca
-
-oc set env deploy/praxis-single -n agma-spike \
-  --from=secret/maas-api-key \
-  PRAXIS_SEMANTIC_SELECTOR_MAP='SIMPLE=publishers/ai-models/models/qwen25-3b-maas,else=publishers/ai-models/models/granite-31-8b-maas' \
-  PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL='publishers/ai-models/models/granite-31-8b-maas'
+oc apply -k demo/install/overlays/rhgaudi3s2
 ```
+
+That replaced a sequence of `oc set volume` / `oc set env` commands against a
+Deployment that already existed — an ordering that could not be reproduced from
+git. `oc diff -k demo/install/overlays/rhgaudi3s2` must now return empty; if it
+does not, the cluster and this repo have diverged, which is the bug the bundle
+exists to catch. Two things to know before applying: the model pods take 2–5
+minutes to load, and a model-template change **cannot surge** on this node (8-core
+request against ~1.85 free), so the old pod has to terminate first. See
+`install/README.md`.
 
 Config can be checked before rollout, from inside the running pod, because the
 binary takes the path via `-c` and validate is `-t` (there is no bare path
@@ -245,7 +243,7 @@ argument):
 ```sh
 oc exec -i -n agma-spike deploy/praxis-single -- \
   sh -c 'cat > /tmp/x.yaml && MAAS_API_KEY=dummy praxis -c /tmp/x.yaml -t; echo EXIT=$?' \
-  < demo/praxis/maas.yaml
+  < demo/install/base/config/single.yaml
 ```
 
 A healthy start logs `upstream_ca_file=Some("/etc/praxis-ca/service-ca.crt")`.

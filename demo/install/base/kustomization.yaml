@@ -1,0 +1,31 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Host-agnostic layer. Rule, enforced by review:
+#
+#   Nothing in base/ may contain a node name, a core range, an accelerator
+#   count, a registry host, or a mutable image tag.
+#
+# Those are all facts about a machine, and they belong in overlays/<host>/.
+# The reason is the failure this bundle exists to fix: the tuned CPU config
+# spent a day living only in cluster state, so git described a configuration
+# nobody was running.
+
+resources:
+  - namespace.yaml
+  - llmisvc-qwen25-3b.yaml
+  - llmisvc-granite-31-8b.yaml
+  - praxis-single.yaml
+  - classify-shim.yaml
+
+configMapGenerator:
+  # Name is referenced literally by praxis-single's volume, so no hash suffix.
+  # The namespace is explicit because the diff of a namespace-less object is
+  # resolved against the *operator's current* namespace — this bundle's first
+  # render put the gateway config in an unrelated namespace under `oc diff`.
+  - name: praxis-demo-config
+    namespace: agma-spike
+    files:
+      - single.yaml=config/single.yaml
+    options:
+      disableNameSuffixHash: true

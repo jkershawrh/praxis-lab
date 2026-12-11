@@ -1,0 +1,33 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Everything here is a fact about rhgaudi3s2 and nothing else. Applying this
+# overlay to a different machine is how you get a pod pinned to cores that do
+# not exist or belong to another NUMA node — check host-facts.md first.
+resources:
+  - ../../base
+
+# The local registry is a property of the cluster, not of the demo. Pinning the
+# digest is the point: `:spike` is a mutable tag and staging must be able to
+# answer "what is running".
+images:
+  - name: praxis-ai-semantic
+    newName: image-registry.openshift-image-registry.svc:5000/agma-spike/praxis-ai-semantic
+    digest: sha256:5450db6a5aa8de2e2192faf8ab9147cdfac237d9fcf13611d8a0bf502a0fe1c9
+  - name: classify-shim
+    newName: image-registry.openshift-image-registry.svc:5000/agma-spike/classify-shim
+    digest: sha256:3ae82cfd8bbb9b53f50fcd65032219c7d6495a0b6812d2bb6a7526192d5df9b9
+
+patches:
+  - path: qwen-bind.yaml
+    target:
+      group: serving.kserve.io
+      version: v1alpha2
+      kind: LLMInferenceService
+      name: qwen25-3b-maas
+  - path: qwen-limit.yaml
+    target:
+      group: serving.kserve.io
+      version: v1alpha2
+      kind: LLMInferenceService
+      name: qwen25-3b-maas

@@ -1,0 +1,52 @@
+# SIMPLE branch: the 3B model on CPU.
+#
+# Host-agnostic on purpose. The OpenMP thread binding is NOT here: `auto`
+# (vLLM's own default) pins to NUMA node 0 on whatever machine it lands on,
+# which is a valid config everywhere. The tuned binding is a fact about one
+# host's core layout and lives in overlays/<host>/.
+#
+# The CPU limit is the stock 32 to match that binding; widening the binding
+# without raising the limit throttles, so the two move together in the overlay.
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceService
+metadata:
+  name: qwen25-3b-maas
+  namespace: ai-models
+spec:
+  model:
+    name: qwen25-3b-maas
+    uri: hf://Qwen/Qwen2.5-3B-Instruct
+  replicas: 1
+  router:
+    gateway:
+      refs:
+        - name: maas-default-gateway
+          namespace: openshift-ingress
+    route: {}
+  template:
+    containers:
+      - name: main
+        image: registry.redhat.io/rhaii/vllm-cpu-rhel9@sha256:578e9946e60a14596185937f6a083c1d42f3cff343b18648090b9ac80691d2e0
+        args:
+          - --dtype=bfloat16
+          - --enforce-eager
+          - --enable-prefix-caching
+          - --max-model-len=4096
+          - --max-num-seqs=16
+          - --gpu-memory-utilization=0.60
+          - --enable-force-include-usage
+        resources:
+          requests:
+            cpu: "8"
+            memory: 24Gi
+          limits:
+            cpu: "32"
+            memory: 32Gi
+        volumeMounts:
+          - name: shm
+            mountPath: /dev/shm
+    volumes:
+      - name: shm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 8Gi

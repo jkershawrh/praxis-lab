@@ -93,7 +93,10 @@ consequences:
 
 `demo/load/cpu-tune.sh apply|revert` makes exactly these changes, and documents
 the rollout trap (a surge pod cannot schedule: it needs an 8-core request this
-node does not have, so the old pod has to go first).
+node does not have, so the old pod has to go first). The same two changes are
+also declared in `demo/install/overlays/rhgaudi3s2/`, which is the form a
+rebuild uses — `oc diff -k demo/install/overlays/rhgaudi3s2` returning empty is
+the check that the cluster and the repo agree.
 
 ### Result
 

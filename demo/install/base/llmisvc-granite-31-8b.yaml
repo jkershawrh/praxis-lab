@@ -1,0 +1,50 @@
+# `else` branch: the 8B model on the Intel accelerator.
+#
+# The model arrives as an OCI modelcar, not a Hugging Face fetch, so the image
+# reference below is part of the model identity. Keep it pinned.
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceService
+metadata:
+  name: granite-31-8b-maas
+  namespace: ai-models
+spec:
+  model:
+    name: granite-31-8b-maas
+    uri: oci://registry.redhat.io/rhelai1/modelcar-granite-3-1-8b-lab-v2:1.5-1747378709
+  replicas: 1
+  router:
+    gateway:
+      refs:
+        - name: maas-default-gateway
+          namespace: openshift-ingress
+    route: {}
+  template:
+    containers:
+      - name: main
+        image: registry.redhat.io/rhaii/vllm-gaudi-rhel9@sha256:f44bd360c45f3cd025491cfe608514263a1d00f8a6a5b6cc7ef9df31da749efd
+        args:
+          - --dtype=bfloat16
+          - --max-model-len=4096
+          - --max-num-seqs=16
+          - --enable-force-include-usage
+        resources:
+          requests:
+            cpu: "4"
+            memory: 32Gi
+            habana.ai/gaudi: "1"
+          limits:
+            cpu: "16"
+            memory: 64Gi
+            habana.ai/gaudi: "1"
+        volumeMounts:
+          - name: shm
+            mountPath: /dev/shm
+          - name: habana-logs
+            mountPath: /var/log/habana_logs
+    volumes:
+      - name: shm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 8Gi
+      - name: habana-logs
+        emptyDir: {}
