@@ -35,7 +35,16 @@
 # endpoints, two models.
 
 admin:
+  # Admin API: kv, pipelines, log-level, stats. Stays on loopback on purpose —
+  # these are mutation endpoints and nothing outside the pod needs them.
   address: "127.0.0.1:9901"
+  # Health + Prometheus, on a SEPARATE listener, so it can bind beyond loopback
+  # without a kubelet-reachable caller gaining the admin API with it.
+  # Paths are /healthy, /ready, /metrics (praxis 0.7.4); they 404 on `address`.
+  # Without this key the health endpoints are only reachable on loopback and the
+  # pod's readiness probe has to be a TCP socket, which reports Ready for a
+  # gateway that is up with a broken config.
+  metrics_address: "0.0.0.0:9902"
 
 listeners:
   - name: demo-gateway

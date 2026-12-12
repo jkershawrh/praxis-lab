@@ -57,13 +57,30 @@ spec:
             - name: http
               containerPort: 8080
               protocol: TCP
-          # TCP-only today. A process that is up with a broken selector config
-          # still reports Ready — see install/README.md "Known gaps".
+            - name: metrics
+              containerPort: 9902
+              protocol: TCP
+          # HTTP against the metrics listener (`admin.metrics_address`), not the
+          # admin API on 9901 — that one is loopback-bound and would be
+          # unreachable from the kubelet. Before this, the probe was a TCP
+          # socket, so a gateway with a broken selector map reported Ready.
           readinessProbe:
-            tcpSocket:
-              port: http
+            httpGet:
+              path: /ready
+              port: metrics
+              scheme: HTTP
             failureThreshold: 3
             periodSeconds: 5
+            timeoutSeconds: 1
+          # `/healthy` is liveness only: it does not care whether the upstream
+          # is answering, so a MaaS outage does not restart the gateway.
+          livenessProbe:
+            httpGet:
+              path: /healthy
+              port: metrics
+              scheme: HTTP
+            failureThreshold: 3
+            periodSeconds: 10
             timeoutSeconds: 1
           resources:
             requests:

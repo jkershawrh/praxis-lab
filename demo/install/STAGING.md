@@ -4,8 +4,8 @@ This is the honest scoreboard for moving the demo from "runs on one lab node" to
 "someone else can use it repeatedly". Production is out of scope, and so are the
 items marked deferred.
 
-Status was last checked against the live cluster on 2026-12-11, immediately
-before cluster access was lost (see "Verification" at the end).
+Status was last checked against the live cluster on 2026-12-11, after cluster
+access was lost and recovered (see "Verification" at the end).
 
 ## Closed
 
@@ -16,20 +16,23 @@ before cluster access was lost (see "Verification" at the end).
 | The full serving path is verified after a rebuild | `verify-e2e.sh` 5/5, model id read from the response |
 | The gateway shim image is digest-pinned | `:spike` → `sha256:3ae82cfd…`, rolled and verified |
 | Model pods never receive traffic while loading | readiness + startup probes on `/health`, 60 × 10 s |
+| The gateway is probed over HTTP, not TCP | `/ready` on `admin.metrics_address` (`0.0.0.0:9902`); `/healthy` for liveness; admin API stays on loopback |
+| The gateway exposes metrics at all | `/metrics` on 9902 — selector decisions + latency, the only internal signal the demo has |
 | Failure modes are documented, with numbers | `../SCALE-TESTS.md` — including the ones that are unexplained |
 
 ## Open, in the order they will hurt
 
-1. **The gateway has no real health check.** `praxis-single`'s readiness probe is
-   a TCP socket, so a gateway that is up with a broken selector map reports
-   `Ready`. Its admin listener is configured as `admin: address: 127.0.0.1:9901`,
-   which the kubelet cannot reach — a loopback-bound admin port cannot become a
-   probe without changing the bind. **Unknown, and needs cluster access to
-   settle:** whether this build exposes a usable health path on the 8080
-   listener. Until it does, the e2e script is the only real check.
+1. **Readiness is HTTP but not end-to-end.** `/ready` returns
+   `{"status":"ok","clusters":{"total":0,"healthy":0,"degraded":0}}` — it proves
+   the process, config file, and health registry are up, and nothing more. It
+   does **not** validate the selector map or reach MaaS, so a wrong
+   `PRAXIS_SEMANTIC_SELECTOR_MAP` still reports `Ready` and still returns 200s
+   while routing to the wrong model. Closing this means a probe that actually
+   completes a request, which is the same thing as item 2.
 2. **There is no scheduled health check.** `verify-e2e.sh` is manual. Staging
    needs it as a Job or CronJob so "is it up" has an answer that is not a person
-   with a shell.
+   with a shell. This is the highest-value remaining item: it converts the gap
+   above from "nobody knows" to "a Job is failing".
 3. **The idle-500 is unfixed.** Bare 500s on the first burst after ~80 s idle;
    root cause inferred from logs, not reproduced. Staging traffic is bursty by
    nature, so this will be reported as "the model is broken".
@@ -92,10 +95,18 @@ anything above 128 concurrent.
 
 ## Verification
 
+All of the following were run against the live cluster after the health-listener
+change:
+
 - `oc diff -k demo/install/overlays/rhgaudi3s2` → empty, exit 0.
-- `verify-e2e.sh` → 5/5 after the digest pin, `SIMPLE` 0.87 s on
-  `qwen25-3b-maas`, remainder on `granite-31-8b-maas`.
-- Cluster access was lost immediately after (DNS for
-  `api.rhgaudi3s2.fm2aihpcsed.com` resolved to NXDOMAIN), so open item 1 has not
-  been tested. Nothing here should be read as "verified" beyond those two
-  commands.
+- `verify-e2e.sh` → 5/5, `SIMPLE` 0.79 s on `qwen25-3b-maas`, the other four on
+  `granite-31-8b-maas`.
+- Pod IP:9902 → `/ready` 200 `{"status":"ok",...}`, `/healthy` 200
+  `{"status":"ok"}`, `/api/kv` 404 (the admin API is not on this listener).
+- `praxis-single` Ready, 0 restarts, readiness probe
+  `httpGet /ready :metrics` — kubelet is exercising the HTTP path, not TCP.
+- `/metrics` returns real series (`praxis_process_open_fds …`).
+
+Nothing here should be read as "verified" beyond those commands — in particular,
+no load has been run since the change, and `/ready` does not prove the selector
+or the upstream.

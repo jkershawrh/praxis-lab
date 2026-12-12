@@ -82,16 +82,45 @@ The second one is the one that matters after a rebuild: it reads the label from
 the classifier and the model from the response, so a wrong selector map shows up
 as a wrong model rather than a 200.
 
+## Health and metrics
+
+The gateway has two listeners and they serve different things. Both addresses are
+in `base/config/single.yaml`:
+
+| Listener | Address | Serves |
+|---|---|---|
+| `admin.address` | `127.0.0.1:9901` | the admin API: kv, pipelines, log-level, stats |
+| `admin.metrics_address` | `0.0.0.0:9902` | `/healthy`, `/ready`, `/metrics` |
+
+They are separate on purpose. The admin API is a set of **mutation** endpoints, so
+it stays on loopback; the health listener is the one the kubelet has to reach, so
+it binds beyond loopback. Splitting them is what makes an HTTP readiness probe
+possible without handing the pod network the ability to change the log level or
+write KV entries. `/metrics` on 9902 is also where the selector-decision counter
+lives — this is the only internal metric the demo has, because the model's own
+`/metrics` is blocked by a NetworkPolicy (see `../SCALE-TESTS.md`).
+
+Probes: `GET /ready` for readiness, `GET /healthy` for liveness. Liveness is
+deliberately the weaker check — `/healthy` does not care whether MaaS is
+answering, so a model outage does not restart the gateway.
+
+**What `/ready` does not prove.** It reports
+`{"status":"ok","clusters":{"total":0,...}}` — the cluster counters are passive
+and empty here, so it confirms the process, the config file, and the health
+registry are up. It does **not** exercise the selector map or the MaaS upstream.
+A wrong `PRAXIS_SEMANTIC_SELECTOR_MAP` still reports `Ready` and still returns
+200s; it just routes to the wrong model. `verify-e2e.sh` remains the check for
+that, and it is the one to run after a rebuild.
+
 ## Known gaps
 
 These are why this is a staging starting point, not a finished install. The
 maintained list, with status and the policies that go with it, is
 **[STAGING.md](STAGING.md)**; this is the summary:
 
-1. **The gateway's readiness probe is TCP-only.** A Praxis that is up with a
-   broken selector map reports `Ready`. Its admin listener is configured as
-   `127.0.0.1:9901`, which the kubelet cannot reach, so a probe cannot simply be
-   pointed at it. The e2e script is the real check.
+1. **Readiness is HTTP but not end-to-end.** It validates process + config, not
+   the selector map or the upstream — see above. No scheduled check exists yet;
+   `verify-e2e.sh` is still run by hand.
 2. **One replica of everything, and no PDBs.** No HA; every model change is a
    short outage.
 3. **Images come from the cluster's own registry.** `praxis-ai-semantic` and

@@ -12,9 +12,11 @@ where the bottleneck is, what each fix costs, and which knobs actually move.
 ## Method
 
 - **Black box.** vLLM `/metrics` is not scrapeable (KServe NetworkPolicy —
-  empty reply on the pod IP) and every Praxis admin path 404s on the deployed
-  build, so nothing below comes from an internal counter. It is all client-side
-  wall clock plus `oc adm top`.
+  empty reply on the pod IP), so nothing below comes from an internal model
+  counter. It is all client-side wall clock plus `oc adm top`. (The gateway's
+  own `/metrics` became reachable later — `admin.metrics_address`, see
+  `install/README.md` — but it was not available during these runs and none of
+  these numbers depend on it.)
 - **Client:** `curl` from a pod in `redhat-ai-gateway-infra`, in parallel, one
   process per request. That pod is capped at **0.5 CPU / 256 MiB** and
   `ulimit -n 1024` — a real limit on the load generator, noted where relevant.
@@ -339,8 +341,10 @@ into a measurement, and neither is reachable today.
    died, not the stack. Check `restartCount` before believing a short run.
 6. **Run-to-run variance of 1.5–5×** on a shared, 99%-requested node. Report
    ranges and shapes, and re-run the control.
-7. **No internal metrics.** vLLM `/metrics` is blocked; Praxis admin endpoints
-   all 404. Everything here is black box by necessity.
+7. **No internal model metrics.** vLLM `/metrics` is blocked, so the model side
+   is black box by necessity. The gateway now exposes `/metrics` on
+   `admin.metrics_address` (see `install/README.md`), which counts selector
+   decisions and request latency but says nothing about the model's queue.
 
 ## What this does not claim
 
