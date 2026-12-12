@@ -1,0 +1,97 @@
+#!/bin/sh
+# Exercise the demo chain end to end, one prompt per classifier label.
+#
+# Run it from a pod that can reach both Services, e.g.
+#
+#   oc exec -i -n redhat-ai-gateway-infra deploy/maas-api -- sh -s < demo/verify-e2e.sh
+#
+# For each prompt it asks the shim what the label is (so the label is observed,
+# not assumed), then sends the same prompt through Praxis and reports which
+# model actually answered and how long the whole chain took.
+#
+# The client sends a nonsense model name on purpose: if a correct model comes
+# back, the selector overwrote it.
+#
+# `ASSERT=1` turns the report into a check: exit non-zero unless every prompt
+# got HTTP 200 AND the model the selector is supposed to pick. That is the mode
+# the CronJob uses (`install/base/cronjob-verify-e2e.yaml`); interactive runs
+# default to reporting only, because a human is reading the table.
+#
+#   CPU_MODEL   model the SIMPLE branch must resolve to
+#   ACCEL_MODEL model every other branch must resolve to
+#
+# Both are set in the CronJob's env and must match PRAXIS_SEMANTIC_SELECTOR_MAP
+# on the deployment. If someone changes the selector map, this check fails —
+# which is the intended signal, not a false alarm.
+
+PRAXIS=http://praxis-single.agma-spike.svc:8080/v1/chat/completions
+SHIM=http://classify-shim.agma-spike.svc.cluster.local:8081/classify
+
+ASSERT=${ASSERT:-0}
+CPU_MODEL=${CPU_MODEL:-qwen25-3b-maas}
+ACCEL_MODEL=${ACCEL_MODEL:-granite-31-8b-maas}
+failures=0
+
+label_of() {
+  body=$(printf '{"model":"probe","messages":[{"role":"user","content":"%s"}]}' "$1")
+  # The shim emits `{"label": "SIMPLE", ..., "ranked": [...]}`. The pattern is
+  # anchored at the start of the line and `.*` is greedy, so an unanchored
+  # pattern would instead match the LAST ranked entry.
+  curl -s --max-time 15 -X POST "$SHIM" -H 'Content-Type: application/json' -d "$body" \
+    | /usr/bin/sed -n 's/^{"label": *"\([^"]*\)".*/\1/p'
+}
+
+run() {
+  tag="$1"; prompt="$2"
+  body=$(printf '{"model":"client-sent-name","messages":[{"role":"user","content":"%s"}],"max_tokens":24}' "$prompt")
+
+  label=$(label_of "$prompt")
+
+  out=$(curl -s --max-time 90 -w '\n__META__%{http_code} %{time_total}' -X POST "$PRAXIS" \
+        -H 'Content-Type: application/json' -d "$body")
+  meta=$(printf '%s' "$out" | /usr/bin/tail -1 | /usr/bin/sed 's/^__META__//')
+  json=$(printf '%s' "$out" | /usr/bin/sed '$d')
+  model=$(printf '%s' "$json" | /usr/bin/sed -n 's/.*"model":"\([^"]*\)".*/\1/p')
+  content=$(printf '%s' "$json" | /usr/bin/sed -n 's/.*"content":"\([^"]*\)".*/\1/p' | /usr/bin/cut -c1-42)
+
+  printf '%-10s label=%-10s http/%-22s model=%-22s %s\n' \
+    "$tag" "${label:-UNAVAILABLE}" "$meta" "${model:-NONE}" "${content:-<no content>}"
+
+  [ "$ASSERT" = "1" ] || return 0
+
+  # SIMPLE is the only branch pinned to the CPU pool. Everything else — the
+  # expensive labels and the no-signal fallback — goes to the accelerator.
+  code=${meta%% *}
+  if [ "$label" = "SIMPLE" ]; then expected=$CPU_MODEL; else expected=$ACCEL_MODEL; fi
+
+  if [ "$code" != "200" ]; then
+    printf 'FAIL %-10s http %s, wanted 200\n' "$tag" "${code:-none}"
+    failures=$((failures + 1))
+  elif [ "$model" != "$expected" ]; then
+    printf 'FAIL %-10s model %s, wanted %s (label %s)\n' "$tag" "$model" "$expected" "$label"
+    failures=$((failures + 1))
+  fi
+}
+
+echo "prompt                                       label      http/time              model                  answer"
+
+# The gateway can return 500 on the first request after ~80 s idle (a stale
+# internal connection, see SCALE-TESTS.md). Burn one call so the five readings
+# below are about routing, not connection reuse. A scheduled run is *always*
+# idle, so this warm-up is load-bearing for the CronJob, not just a convenience.
+curl -s --max-time 60 -o /dev/null -X POST "$PRAXIS" -H 'Content-Type: application/json' \
+  -d '{"model":"warmup","messages":[{"role":"user","content":"warm-up"}],"max_tokens":8}' || true
+
+run SIMPLE    "What is the capital of Portugal?"
+run MEDIUM    "Write a Python function that reads a CSV file and returns the total of one column."
+run COMPLEX   "Design a microservices architecture for an online store with inventory, orders and payments."
+run REASONING "Prove by induction that the sum of 1 to n equals n(n+1)/2."
+run VAGUE     "Summarise the tradeoffs of batching requests at the gateway."
+
+if [ "$ASSERT" = "1" ]; then
+  if [ "$failures" -gt 0 ]; then
+    echo "FAILED: $failures of 5 checks"
+    exit 1
+  fi
+  echo "OK: 5 of 5 routed as configured"
+fi

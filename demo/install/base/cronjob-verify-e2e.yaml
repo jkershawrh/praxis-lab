@@ -1,0 +1,85 @@
+# Scheduled end-to-end check: does the demo still route the way the config says?
+#
+# This exists because a readiness probe cannot answer that question. `/ready`
+# proves the gateway process is up; a wrong PRAXIS_SEMANTIC_SELECTOR_MAP still
+# reports Ready and still returns 200s, just from the wrong model. The only
+# check that catches it is one that reads the model id out of the response,
+# which is what scripts/verify-e2e.sh does with ASSERT=1.
+#
+# Cost: 6 requests per run (~80 tokens each, max_tokens 24), so every 30
+# minutes is ~1k tokens/hour against a 1M/hour quota — 0.1%. Deliberately not
+# every minute: this is a canary for config drift, not a load test.
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: praxis-e2e
+  namespace: agma-spike
+  labels:
+    app.kubernetes.io/part-of: praxis-demo
+spec:
+  schedule: "*/30 * * * *"
+  # Two runs overlapping means the first one is hung; do not add a third.
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      # A routing failure is deterministic. Retrying it just spends quota.
+      backoffLimit: 0
+      # Five prompts, each capped at 90 s by the script, plus warm-up.
+      activeDeadlineSeconds: 600
+      # Keep the last few pods long enough to read their logs, then clean up.
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            app: praxis-e2e
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: verify
+              # The same client image the demo already uses for load and for
+              # manual verification: it has curl plus /usr/bin/{sed,tail,cut},
+              # and it is already pinned by digest and already pulled here.
+              # A neutral ubi-minimal would also work; this was chosen so the
+              # scheduled check and the manual check run in the same runtime.
+              image: registry.redhat.io/rhoai/odh-maas-api-rhel9@sha256:3e8a33c4d4bf440241b6a217952a56fa27b09d903866b7250125eb338ff7bd35
+              command:
+                - /bin/sh
+                - /etc/praxis-e2e/verify-e2e.sh
+              env:
+                - name: ASSERT
+                  value: "1"
+                # Must match PRAXIS_SEMANTIC_SELECTOR_MAP on praxis-single.
+                - name: CPU_MODEL
+                  value: qwen25-3b-maas
+                - name: ACCEL_MODEL
+                  value: granite-31-8b-maas
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  cpu: 200m
+                  memory: 128Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+              volumeMounts:
+                - name: script
+                  mountPath: /etc/praxis-e2e
+                  readOnly: true
+          volumes:
+            - name: script
+              configMap:
+                name: praxis-e2e-script
+                defaultMode: 420

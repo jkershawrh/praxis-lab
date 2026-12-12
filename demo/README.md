@@ -206,7 +206,7 @@ Files:
 |---|---|
 | `install/` | the deployable form of everything below — `oc apply -k demo/install/overlays/rhgaudi3s2`; staging readiness and open gaps in `install/STAGING.md`; see `install/README.md` |
 | `install/base/config/single.yaml` | gateway config: selection, routing, credential injection, `runtime.upstream_ca_file` (mounted into the pod as `single.yaml`) |
-| `verify-e2e.sh` | the run above: five prompts, prints label/model/latency |
+| `verify-e2e.sh` | the run above: five prompts, prints label/model/latency. `ASSERT=1` makes it exit non-zero on a misroute; `install/base/cronjob-verify-e2e.yaml` runs it that way every 30 min |
 | `maas-access.yaml` | demo superset of the lab policy, adding one `modelRef` per list (not applied to the two-model shape) |
 | `maas-model-qwen3-14b.yaml` | optional third model, unapplied — see "Widening to four tiers" |
 

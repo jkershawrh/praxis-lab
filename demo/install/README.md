@@ -19,8 +19,10 @@ base/                     host-agnostic; identical on any cluster
   llmisvc-granite-31-8b.yaml  `else` branch, Intel accelerator, modelcar
   praxis-single.yaml        gateway Deployment + Service
   classify-shim.yaml        classifier Deployment + Service
+  cronjob-verify-e2e.yaml   scheduled routing check (every 30 min)
+  scripts/verify-e2e.sh     the check itself; `demo/verify-e2e.sh` symlinks here
   config/single.yaml        the gateway config (mounted as single.yaml)
-  kustomization.yaml        resources + ConfigMap generator
+  kustomization.yaml        resources + ConfigMap generators
 
 overlays/rhgaudi3s2/      facts about this machine, and nothing else
   qwen-bind.yaml            VLLM_CPU_OMP_THREADS_BIND=0-47
@@ -76,11 +78,32 @@ oc diff -k demo/install/overlays/rhgaudi3s2
 
 # Behaviour: five prompts, one per label, through Praxis.
 oc exec -i -n redhat-ai-gateway-infra deploy/maas-api -- sh -s < demo/verify-e2e.sh
+
+# The same check, on demand, as a Job (no `oc exec` into an unrelated pod):
+oc create job --from=cronjob/praxis-e2e praxis-e2e-manual -n agma-spike
+oc logs -n agma-spike job/praxis-e2e-manual
 ```
 
-The second one is the one that matters after a rebuild: it reads the label from
-the classifier and the model from the response, so a wrong selector map shows up
-as a wrong model rather than a 200.
+The script is the one that matters after a rebuild: it reads the label from the
+classifier and the model from the response, so a wrong selector map shows up as
+a wrong model rather than a 200.
+
+It is also **scheduled**, because "is it up" should not require a person with a
+shell. `cronjob-verify-e2e.yaml` runs it every 30 minutes with `ASSERT=1`, which
+turns the report into a pass/fail: HTTP 200 *and* the model the selector is
+supposed to pick. A failure leaves a `Failed` Job in `agma-spike` with the
+offending line in its log. The check is deliberately not a probe — see "Health
+and metrics" — because only a completed request can see a misroute.
+
+Two properties worth stating, since an untested assertion is worse than none:
+
+- **It fails when it should.** Run with `CPU_MODEL=granite-31-8b-maas` (wrong on
+  purpose), it reports `FAIL SIMPLE model qwen25-3b-maas, wanted
+  granite-31-8b-maas (label SIMPLE)` and `FAILED: 1 of 5 checks`, exit 1.
+- **It is cheap.** Six requests per run, ~80 tokens each (`max_tokens: 24`), so
+  30-minute cadence is roughly 1k tokens/hour against the 1M/hour quota — 0.1%.
+  `backoffLimit: 0` because a misroute is deterministic; retrying only spends
+  quota.
 
 ## Health and metrics
 
@@ -119,8 +142,8 @@ maintained list, with status and the policies that go with it, is
 **[STAGING.md](STAGING.md)**; this is the summary:
 
 1. **Readiness is HTTP but not end-to-end.** It validates process + config, not
-   the selector map or the upstream — see above. No scheduled check exists yet;
-   `verify-e2e.sh` is still run by hand.
+   the selector map or the upstream — see above. The scheduled Job is what covers
+   that gap, so the two together are a real answer; neither is alone.
 2. **One replica of everything, and no PDBs.** No HA; every model change is a
    short outage.
 3. **Images come from the cluster's own registry.** `praxis-ai-semantic` and

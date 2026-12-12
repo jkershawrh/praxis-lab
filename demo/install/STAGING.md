@@ -18,31 +18,31 @@ access was lost and recovered (see "Verification" at the end).
 | Model pods never receive traffic while loading | readiness + startup probes on `/health`, 60 × 10 s |
 | The gateway is probed over HTTP, not TCP | `/ready` on `admin.metrics_address` (`0.0.0.0:9902`); `/healthy` for liveness; admin API stays on loopback |
 | The gateway exposes metrics at all | `/metrics` on 9902 — selector decisions + latency, the only internal signal the demo has |
+| "Is it routing correctly" answers itself | `cronjob-verify-e2e.yaml`: `ASSERT=1`, every 30 min, fails the Job on a misroute. Negatively tested (wrong model id → `FAILED: 1 of 5`) |
 | Failure modes are documented, with numbers | `../SCALE-TESTS.md` — including the ones that are unexplained |
 
 ## Open, in the order they will hurt
 
-1. **Readiness is HTTP but not end-to-end.** `/ready` returns
+1. **Readiness alone cannot see a misroute.** `/ready` returns
    `{"status":"ok","clusters":{"total":0,"healthy":0,"degraded":0}}` — it proves
-   the process, config file, and health registry are up, and nothing more. It
-   does **not** validate the selector map or reach MaaS, so a wrong
-   `PRAXIS_SEMANTIC_SELECTOR_MAP` still reports `Ready` and still returns 200s
-   while routing to the wrong model. Closing this means a probe that actually
-   completes a request, which is the same thing as item 2.
-2. **There is no scheduled health check.** `verify-e2e.sh` is manual. Staging
-   needs it as a Job or CronJob so "is it up" has an answer that is not a person
-   with a shell. This is the highest-value remaining item: it converts the gap
-   above from "nobody knows" to "a Job is failing".
-3. **The idle-500 is unfixed.** Bare 500s on the first burst after ~80 s idle;
-   root cause inferred from logs, not reproduced. Staging traffic is bursty by
-   nature, so this will be reported as "the model is broken".
-4. **The gateway and shim images are cluster-local.** Built into
+   the process, config file, and health registry are up, and nothing more. A
+   wrong `PRAXIS_SEMANTIC_SELECTOR_MAP` still reports `Ready` and still returns
+   200s while routing to the wrong model. The scheduled Job closes this in
+   practice, but there is an up-to-30-minute window, and nothing pages anyone.
+   Closing it properly means alerting on `kube_job_failed`.
+2. **The idle-500 is unfixed.** Bare 500s on the first burst after ~80 s idle;
+   root cause inferred from logs, not reproduced. The e2e script warms up for
+   exactly this reason, so the scheduled check masks it rather than catching it:
+   a real user's first request after a quiet period still fails. Staging traffic
+   is bursty by nature, so this will be reported as "the model is broken".
+3. **The gateway and shim images are cluster-local.** Built into
    `agma-spike`'s registry; there is no Dockerfile for the gateway in this
    repository. A staging cluster needs a build and push step, and its overlay
-   needs new digests.
-5. **One replica of everything, no PDBs.** Every model-template change is a short
+   needs new digests. (The CronJob's client image is a public RHOAI image, so it
+   is the one piece that travels.)
+4. **One replica of everything, no PDBs.** Every model-template change is a short
    outage — see the rollout policy below.
-6. **The quota is shared by whoever holds the key.** Policy below.
+5. **The quota is shared by whoever holds the key.** Policy below.
 
 ## Rollout policy (no-surge)
 
@@ -106,7 +106,13 @@ change:
 - `praxis-single` Ready, 0 restarts, readiness probe
   `httpGet /ready :metrics` — kubelet is exercising the HTTP path, not TCP.
 - `/metrics` returns real series (`praxis_process_open_fds …`).
+- `oc create job --from=cronjob/praxis-e2e` → `Succeeded`, exit 0, log ends
+  `OK: 5 of 5 routed as configured`, ~15 s wall clock.
+- Negative test, same Job with `CPU_MODEL=granite-31-8b-maas` → `Failed`, exit 1,
+  log `FAIL SIMPLE model qwen25-3b-maas, wanted granite-31-8b-maas (label
+  SIMPLE)` then `FAILED: 1 of 5 checks`. The assertion is proven able to fail.
+- CronJob left live: `*/30 * * * *`, `suspend=false`. Both test Jobs deleted.
 
 Nothing here should be read as "verified" beyond those commands — in particular,
-no load has been run since the change, and `/ready` does not prove the selector
-or the upstream.
+no load has been run since the probe change, and `/ready` does not prove the
+selector or the upstream.

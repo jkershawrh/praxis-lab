@@ -17,6 +17,7 @@ resources:
   - llmisvc-granite-31-8b.yaml
   - praxis-single.yaml
   - classify-shim.yaml
+  - cronjob-verify-e2e.yaml
 
 configMapGenerator:
   # Name is referenced literally by praxis-single's volume, so no hash suffix.
@@ -27,5 +28,15 @@ configMapGenerator:
     namespace: agma-spike
     files:
       - single.yaml=config/single.yaml
+    options:
+      disableNameSuffixHash: true
+  # The e2e script, mounted into the CronJob. It lives here rather than being
+  # referenced from ../.. because kustomize refuses paths outside its root
+  # ("security; file ... is not in or below"), and `demo/verify-e2e.sh` is now
+  # a symlink to this file so the documented command still works.
+  - name: praxis-e2e-script
+    namespace: agma-spike
+    files:
+      - verify-e2e.sh=scripts/verify-e2e.sh
     options:
       disableNameSuffixHash: true
