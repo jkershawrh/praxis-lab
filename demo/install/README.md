@@ -14,7 +14,7 @@ say the same thing".
 
 ```
 base/                     host-agnostic; identical on any cluster
-  namespace.yaml            agma-spike (ai-models belongs to MaaS)
+  namespace.yaml            agma-spike + the user-monitoring label (ai-models belongs to MaaS)
   llmisvc-qwen25-3b.yaml    SIMPLE branch, stock `auto` binding, limit 32
   llmisvc-granite-31-8b.yaml  `else` branch, Intel accelerator, modelcar
   praxis-single.yaml        gateway Deployment + Service
@@ -25,9 +25,9 @@ base/                     host-agnostic; identical on any cluster
   kustomization.yaml        resources + ConfigMap generators
 
 monitoring/               opt-in; needs the Prometheus operator
-  namespace.yaml            relabels agma-spike for user-workload monitoring
   podmonitor-praxis.yaml    scrapes /metrics on the pod's `metrics` port
   prometheusrule-praxis.yaml  alerts on a failed run and on a stale one
+                            (the UWM namespace label lives in base/namespace.yaml)
 
 access/                   how a person gets in without kube:admin; see ACCESS.md
   rbac.yaml                 edit in agma-spike, view in ai-models and the MaaS ns
@@ -169,19 +169,44 @@ Three reasons it is a **separate** kustomization rather than part of `base/`:
 1. The objects are `monitoring.coreos.com` CRDs. A cluster without the
    Prometheus operator rejects them, and if they were in `base/` that would mean
    **the whole demo fails to install** because monitoring is unavailable.
-2. OpenShift only honours these objects in a namespace labelled
-   `openshift.io/user-monitoring: "true"`, which is a property of the platform's
-   monitoring config, not of the demo.
-3. `base/` has one acceptance test — `oc diff -k` empty. Keeping the optional
+2. `base/` has one acceptance test — `oc diff -k` empty. Keeping the optional
    part out preserves it as a single, meaningful gate.
 
-**Honest status: written and rendered, never applied.** `oc kustomize
-demo/install/monitoring` renders three objects cleanly, and the install bundle is
-unchanged by it. The two PromQL expressions assume kube-state-metrics series
-names (`kube_job_status_failed`, `kube_cronjob_status_last_successful_time`) and
-have not been matched against a real scrape from this namespace. There is also no
-Alertmanager receiver configured, so a firing alert currently reaches a UI
-nobody has open — see `STAGING.md`.
+The namespace label OpenShift requires (`openshift.io/user-monitoring: "true"`)
+is **not** in this overlay; it is in `base/namespace.yaml`. It sat here at first,
+and applying it proved why that was wrong: the overlay then owned a field of an
+object the install bundle also owns, so after `oc apply -k monitoring` the
+bundle's `oc diff -k` gate stopped being empty. One owner per object. The label
+is inert metadata on a cluster with no Prometheus operator, so `base/` can carry
+it unconditionally.
+
+**Status: applied and proven on rhgaudi3s2, 2026-12-13.** What was measured:
+
+- `oc apply -k demo/install/monitoring` → `Namespace` configured, `PodMonitor`
+  and `PrometheusRule` created; `oc diff -k` for both this overlay and the
+  install bundle is empty afterwards.
+- `up{namespace="agma-spike"}` is `1` on `10.128.0.94:9902` with real
+  `praxis_*` series behind it — the scrape actually happens.
+- The two expressions were evaluated against the series that matter, as the
+  ruler's own ServiceAccount: `kube_job_status_failed` and
+  `kube_cronjob_status_last_successful_time` are readable there.
+- A deliberately failed `praxis-e2e` Job drove `PraxisRoutingCheckFailed`
+  `inactive → pending → firing` (5 m), and deleting the Job returned it to
+  `inactive`. The stale rule stayed `inactive` because runs were succeeding.
+- The stale rule's arithmetic and its `unless` guard were each exercised
+  directly: threshold substituted to 60 s (true), then the CronJob suspended
+  temporarily, after which the guard dropped the series and it came back on
+  revert.
+
+Two things that are still true, and are not small:
+
+- **The user-workload Prometheus does not scrape kube-state-metrics**, so these
+  series are invisible to `federate` inside the namespace. The rules work only
+  because they are evaluated by `thanos-ruler-user-workload`, which queries the
+  platform querier. Anyone who copies this pattern into a plain Prometheus
+  deployment needs to know that.
+- **There is no Alertmanager receiver.** A firing alert reaches the console's
+  alert list, which nobody has open. See `STAGING.md`.
 
 ## Known gaps
 
@@ -190,15 +215,15 @@ maintained list, with status and the policies that go with it, is
 **[STAGING.md](STAGING.md)**; this is the summary:
 
 1. **Readiness is HTTP but not end-to-end.** It validates process + config, not
-   the selector map or the upstream — see above. The scheduled Job covers that
-   gap, and `monitoring/` covers the Job, but the monitoring overlay has never
-   been applied and no alert reaches a human yet.
-2. **Monitoring is opt-in and unexercised.** PromQL written from series names,
-   not from a real scrape. See "Monitoring" above and item 3 of `STAGING.md`.
-3. **Access is a personal 24-hour token.** The kubeconfig authenticates as
-   `kube:admin` with a token that expires daily — it already has, once. The
-   replacement (ServiceAccount per operator, `edit` in one namespace) is written
-   up in [ACCESS.md](ACCESS.md) and has not been exercised yet.
+   the selector map or the upstream — see above. The scheduled Job covers that,
+   `monitoring/` covers the Job, and both are now live and were seen to fire.
+2. **No alert reaches a human.** The rules evaluate and fire; there is no
+   Alertmanager receiver, so the destination is the console's alert list.
+3. **Access is still a 24-hour token by default.** `ACCESS.md` documents the
+   ServiceAccount replacement and it has now been run end to end, but nothing
+   rotates automatically and `~/.kube/config-rhgaudi3s2` is still `kube:admin`.
+   `edit` also grants `pods/exec` inside `agma-spike` — unavoidable with the
+   stock role, and confined to the demo's own pods.
 4. **One replica of everything, and no PDBs.** No HA; every model change is a
    short outage.
 5. **Images come from the cluster's own registry.** `praxis-ai-semantic` and

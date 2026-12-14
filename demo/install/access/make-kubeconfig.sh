@@ -10,6 +10,7 @@
 #   --duration=<d>     token lifetime, default 24h; the API server caps it
 #   --server=<url>     cluster API URL, default below
 #   --output=<path>    kubeconfig path, default ~/.kube/config-rhgaudi3s2
+#                      (an existing file there is kept as <path>.bak-<stamp>)
 #   --namespace=<ns>   namespace the ServiceAccount lives in, default agma-spike
 #
 # Needs one *working* session first (today: a fresh `kube:admin` token) to mint
@@ -20,7 +21,7 @@
 # world-readable file. It is written to a 0700 temp dir, used to build the
 # kubeconfig, and deleted. The output file is chmod 600.
 #
-# Not executed against the cluster yet — see ACCESS.md.
+# Executed end to end against rhgaudi3s2 on 2026-12-13; see ACCESS.md.
 
 set -eu
 
@@ -32,11 +33,28 @@ NS="agma-spike"
 OUT=""
 
 usage() {
-  /usr/bin/sed -n '2,22p' "$0" | /usr/bin/sed 's/^# \{0,1\}//'
+  # Print the header comment. Bound by the blank line that follows it, not by a
+  # hard-coded line range, so editing the header cannot truncate the help.
+  /usr/bin/awk 'NR==1 {next} /^$/ {exit} {sub(/^# ?/, ""); print}' "$0"
   exit 1
 }
 
 while [ $# -gt 0 ]; do
+  # Both `--opt value` and `--opt=value` are accepted; the second is what the
+  # usage text shows, but the first is what people type.
+  case "$1" in
+    --duration|--server|--output|--namespace)
+      [ $# -ge 2 ] || { echo "$1 needs a value" >&2; usage; }
+      case "$1" in
+        --duration) DURATION="$2" ;;
+        --server) SERVER="$2" ;;
+        --output) OUT="$2" ;;
+        --namespace) NS="$2" ;;
+      esac
+      shift 2
+      continue
+      ;;
+  esac
   case "$1" in
     --by-ip) BY_IP=1 ;;
     --duration=*) DURATION="${1#*=}" ;;
@@ -74,7 +92,17 @@ if ! "$OC" whoami >/dev/null 2>&1; then
   exit 1
 fi
 
+# The CA can be embedded (`certificate-authority-data`) or referenced as a file
+# (`certificate-authority`). Both are valid kubeconfigs; handle both, because
+# `oc config view --raw` only inlines the first kind and a file reference would
+# otherwise fail here with a misleading "no CA" message.
 CA=$("$OC" config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' 2>/dev/null || true)
+if [ -z "$CA" ]; then
+  CA_PATH=$("$OC" config view --raw --minify -o jsonpath='{.clusters[0].cluster.certificate-authority}' 2>/dev/null || true)
+  if [ -n "$CA_PATH" ] && [ -r "$CA_PATH" ]; then
+    CA=$(/usr/bin/base64 < "$CA_PATH" | /usr/bin/tr -d '\n')
+  fi
+fi
 [ -n "$CA" ] || { echo "current kubeconfig carries no cluster CA to copy" >&2; exit 1; }
 
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/praxis-kubeconfig.XXXXXX")
@@ -83,8 +111,18 @@ trap 'rm -rf "$TMP"' EXIT INT TERM
 COUNT=$("$OC" -n "$NS" get serviceaccount "$SA" -o name 2>/dev/null | wc -l | /usr/bin/tr -d ' ')
 [ "$COUNT" = "1" ] || { echo "no serviceaccount/$SA in $NS" >&2; exit 1; }
 
+# Minting needs create on serviceaccounts/token. `edit` has it, so a
+# ServiceAccount kubeconfig written by this script can mint its own successor;
+# a `view`-only identity cannot, and should be told that here rather than by an
+# "forbidden" from `oc create token` three steps later.
+if ! "$OC" -n "$NS" auth can-i create serviceaccounts/token >/dev/null 2>&1; then
+  echo "this session may not mint tokens in $NS (needs create on serviceaccounts/token)" >&2
+  echo "run 'oc login' as an admin identity first" >&2
+  exit 1
+fi
+
 "$OC" -n "$NS" create token "$SA" --duration="$DURATION" >"$TMP/token"
-/usr/bin/chmod 600 "$TMP/token"
+/bin/chmod 600 "$TMP/token"
 printf '%s' "$CA" >"$TMP/ca.b64"
 
 # Build the file in python rather than with `oc config set-credentials --token`,
@@ -126,10 +164,19 @@ except Exception:
     print("expires: unknown (token is not a decodable JWT)")
 PY
 
-/usr/bin/chmod 600 "$TMP/config"
-/usr/bin/mkdir -p "$(/usr/bin/dirname "$OUT")"
-/usr/bin/mv "$TMP/config" "$OUT"
-/usr/bin/chmod 600 "$OUT"
+/bin/chmod 600 "$TMP/config"
+/bin/mkdir -p "$(/usr/bin/dirname "$OUT")"
+# Replacing this file replaces the credential that can mint the next one, and
+# the default path is the admin kubeconfig. Keep the old one instead of
+# destroying it silently: a `.bak-<stamp>` next to it is the difference between
+# "run the script again" and "find a password".
+if [ -e "$OUT" ]; then
+  STAMP=$(/bin/date -u +%Y%m%dT%H%M%SZ)
+  /bin/cp -p "$OUT" "$OUT.bak-$STAMP"
+  echo "kept previous $OUT as $OUT.bak-$STAMP"
+fi
+/bin/mv "$TMP/config" "$OUT"
+/bin/chmod 600 "$OUT"
 
 echo "identity: $SA (namespace $NS)"
 echo "context:  $SA@$NS -> $SERVER"

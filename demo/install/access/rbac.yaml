@@ -13,20 +13,29 @@
 #   # b) they do not, so they get their own ServiceAccount
 #   oc -n agma-spike create serviceaccount demo-operator-alice
 #   oc adm policy add-role-to-user edit -z demo-operator-alice -n agma-spike
-#   oc adm policy add-role-to-user view -z demo-operator-alice -n ai-models
-#   oc adm policy add-role-to-user view -z demo-operator-alice -n redhat-ai-gateway-infra
+#   oc adm policy add-role-to-user view \
+#     system:serviceaccount:agma-spike:demo-operator-alice -n ai-models
+#   oc adm policy add-role-to-user view \
+#     system:serviceaccount:agma-spike:demo-operator-alice -n redhat-ai-gateway-infra
+#
+# Note the last two: with `-z NAME -n OTHER`, `oc adm policy` looks for the
+# ServiceAccount in OTHER, not in agma-spike, and silently binds a subject that
+# does not exist ("Warning: ServiceAccount 'demo-operator-alice' not found").
+# The demo still works, the read in OTHER silently fails. Spell out
+# system:serviceaccount:<namespace>:<name> when the namespaces differ.
 #
 # The RoleBindings below cover path (a). Path (b) is three `oc adm policy`
 # commands because binding an individual ServiceAccount has to name it, and the
 # ServiceAccount cannot exist before the person does.
 #
 # What is NOT granted, on purpose:
-#   - pods/exec anywhere. The manual e2e path execs into `maas-api`, another
-#     team's pod. `oc create job --from=cronjob/praxis-e2e` runs the same script
-#     in its own pod and needs no exec.
-#   - patch on `namespaces`. The user-workload-monitoring label in
-#     `monitoring/namespace.yaml` is cluster-scoped; a platform admin sets it
-#     once at install.
+#   - pods/exec outside `agma-spike`. The manual e2e path execs into `maas-api`,
+#     another team's pod; `oc create job --from=cronjob/praxis-e2e` runs the same
+#     script in its own pod and needs no exec. Be precise: `edit` does include
+#     pods/exec, so this role allows it inside the demo's own namespace.
+#   - patch on `namespaces`. The user-workload-monitoring label lives in
+#     `base/namespace.yaml` and the object is cluster-scoped; a platform admin
+#     applies the bundle once.
 #   - anything cluster-scoped. This role runs the demo, it does not install the
 #     platform.
 ---

@@ -2,7 +2,21 @@
 # it belongs to the MaaS/KServe install and the LLMInferenceService objects are
 # applied into it. Creating it in this bundle would make the bundle look like it
 # owns the model platform.
+#
+# `openshift.io/user-monitoring: "true"` is here rather than in `monitoring/`
+# because it is a property of *this* namespace, not of the monitoring stack. It
+# has to be present for OpenShift's user-workload monitoring to reconcile a
+# PodMonitor or PrometheusRule placed in this namespace; without it those objects
+# apply successfully and are never acted on, which is the quietest possible
+# failure. On a cluster with no Prometheus operator the label is inert metadata.
+#
+# It lived in `monitoring/namespace.yaml` at first, and that was wrong in a way
+# only applying it revealed: the monitoring overlay then owned a field of an
+# object the install bundle also owns, so after `oc apply -k monitoring` the
+# bundle's `oc diff -k` gate stopped being empty. One owner per object.
 apiVersion: v1
 kind: Namespace
 metadata:
   name: agma-spike
+  labels:
+    openshift.io/user-monitoring: "true"

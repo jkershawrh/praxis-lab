@@ -12,7 +12,7 @@ https://github.com/user-attachments/assets/3f859324-379f-4325-afb6-247263733a09
 
 [llm-d-sc on GitHub](https://github.com/llm-d-incubation/llm-d-semantic-classifier) · [Praxis quickstart](https://github.com/rh-ai-quickstart/ai-gateway-for-model-access)
 
-Recorded on the single-node `rhgaudi3s2` lab with OpenShift 4.36.5 and Red Hat OpenShift AI 3.5.5. The demo uses Qwen 2.5 3B on CPU and IBM Granite 3.1 8B on one Intel accelerator. At 2:06, the video summarizes a separate OpenCode-assisted load test with short batches on the shared lab node.
+Recorded on the single-node `rhgaudi3s2` lab. Checked on 2026-12-13 that cluster is OpenShift 5.0.0 (upgraded from 4.22.20 on 2026-11-04) with the Red Hat OpenShift AI operator at 3.5.6; both come from `oc get clusterversion` and `oc get csv`, and the operator was updated after this recording, so the exact build in the video is one patch older. The demo uses Qwen 2.5 3B on CPU and IBM Granite 3.1 8B on one Intel accelerator. At 2:06, the video summarizes a separate OpenCode-assisted load test with short batches on the shared lab node.
 
 ## Contents
 

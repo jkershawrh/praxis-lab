@@ -11,10 +11,23 @@
 #    not succeeded in 90 minutes is itself the incident — 3× the 30-minute
 #    cadence, to absorb one slow run.
 #
-# Both expressions rely on kube-state-metrics series, which OpenShift's
-# user-workload monitoring provides. They have NOT been exercised against this
-# cluster: cluster access was expired when they were written, so this file is
-# rendered, not applied. Treat the first firing as the test.
+# Both expressions read kube-state-metrics series, and two things about that had
+# to be checked rather than assumed. Both were, on 2026-12-13:
+#
+#   - The user-workload Prometheus does NOT scrape kube-state-metrics, so a
+#     federate query for these series inside agma-spike returns nothing at all
+#     (176 series, zero `kube_*`). The rules still work, because this file is
+#     evaluated by thanos-ruler-user-workload, which queries
+#     thanos-querier.openshift-monitoring.svc:9091 — the platform querier, which
+#     does carry them. Confirmed by querying as the ruler's own ServiceAccount,
+#     which is the identity that matters.
+#   - PraxisRoutingCheckFailed was driven inactive -> pending -> firing by a
+#     deliberately failed praxis-e2e Job, and went back to inactive when that
+#     Job was deleted.
+#
+# One operational note: kube_cronjob_spec_suspend lags an actual suspend by one
+# kube-state-metrics scrape (~30-60s), so the `unless` guard can be a minute
+# late. `for: 10m` swamps that, which is why the delay is acceptable.
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:

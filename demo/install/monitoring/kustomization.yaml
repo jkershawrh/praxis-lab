@@ -1,7 +1,6 @@
 # Monitoring for the demo gateway: a scrape target and two alerts.
 #
-# Deliberately a SEPARATE kustomization, applied on top of the install bundle
-# rather than included in it:
+# Deliberately a SEPARATE kustomization, applied on top of the install bundle:
 #
 #   oc apply -k demo/install/monitoring
 #
@@ -12,11 +11,15 @@
 # into `base/` would turn "monitoring is unavailable here" into "the whole demo
 # fails to install", so they are opt-in and their absence is visible.
 #
+# The namespace label that OpenShift requires (`openshift.io/user-monitoring`)
+# is in `base/namespace.yaml`, not here: it belongs to the namespace the install
+# bundle owns. Putting it here made the overlay mutate a base object, which is
+# how the base bundle's `oc diff -k` gate broke the first time this was applied.
+#
 # Same overlay rule as the install bundle: nothing here is host-specific.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
 resources:
-  - namespace.yaml
   - podmonitor-praxis.yaml
   - prometheusrule-praxis.yaml

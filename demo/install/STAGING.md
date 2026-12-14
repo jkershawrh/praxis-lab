@@ -4,10 +4,16 @@ This is the honest scoreboard for moving the demo from "runs on one lab node" to
 "someone else can use it repeatedly". Production is out of scope, and so are the
 items marked deferred.
 
-Status was last checked against the live cluster on 2026-12-11, after cluster
-access was lost and recovered (see "Verification" at the end). The session token
-expired on 2026-12-13, so anything dated after that is **rendered, not applied**
-and is labelled as such.
+Status was last checked against the live cluster on **2026-12-13**, after access
+was restored. The cluster is OpenShift **5.0.0** (channel `candidate-5.0`,
+upgraded from 4.22.20 on 2026-11-04) with the Red Hat OpenShift AI operator at
+**3.5.6**. Every row below marked live was run against it on 2026-12-11, 12 or
+13; anything not run says so.
+
+The documents under `migration/` and the lab material predate that upgrade and
+record OCP 4.36.5 / RHOAI 3.5.5 because that is what was there when they were
+written. They are dated records and are deliberately left as written; this file
+and the root `README.md` are the ones kept current.
 
 ## Closed
 
@@ -20,40 +26,39 @@ and is labelled as such.
 | Model pods never receive traffic while loading | readiness + startup probes on `/health`, 60 × 10 s |
 | The gateway is probed over HTTP, not TCP | `/ready` on `admin.metrics_address` (`0.0.0.0:9902`); `/healthy` for liveness; admin API stays on loopback |
 | The gateway exposes metrics at all | `/metrics` on 9902 — selector decisions + latency, the only internal signal the demo has |
-| "Is it routing correctly" answers itself | `cronjob-verify-e2e.yaml`: `ASSERT=1`, every 30 min, fails the Job on a misroute. Negatively tested (wrong model id → `FAILED: 1 of 5`) |
-| `/metrics` has a consumer | `monitoring/podmonitor-praxis.yaml` — scrapes the `metrics` container port; separate kustomization, so a cluster without the Prometheus operator still installs the demo |
-| A failed run, and a *silent* run, both have an alert | `monitoring/prometheusrule-praxis.yaml` — `PraxisRoutingCheckFailed` and `PraxisRoutingCheckStale` (90 min without a success) |
+| "Is it routing correctly" answers itself | `cronjob-verify-e2e.yaml`: `ASSERT=1`, every 30 min, fails the Job on a misroute. Ran unattended for an hour with three consecutive `Complete` Jobs, zero failures |
+| `/metrics` has a consumer | `monitoring/podmonitor-praxis.yaml` applied; `up{namespace="agma-spike"}` = 1 on `10.128.0.94:9902`, with real `praxis_*` series behind it |
+| A failed run, and a *silent* run, both have an alert | `PraxisRoutingCheckFailed` went `inactive → pending → firing` on a deliberately failed Job and cleared when it was deleted; `PraxisRoutingCheckStale` stayed `inactive` (runs were succeeding) |
+| The stale rule's guard does not page a deliberate suspend | CronJob suspended for ~2 min: the series appeared, then the `unless` clause dropped it, and it returned on revert |
+| There is a non-admin way to run the demo, and it works | `access/make-kubeconfig.sh` minted a `demo-operator-jkershaw` token (2 h, JWT expiry decoded), and `oc create job --from=cronjob/praxis-e2e` under it returned `OK: 5 of 5 routed as configured` in 10 s |
+| That identity is narrower than `kube:admin` | `can-i` under the real token: create jobs in `agma-spike` **yes**; create projects **no**; patch namespaces **no**; `pods/exec` in `redhat-ai-gateway-infra` **no**; read `LLMInferenceService` in `ai-models` **yes** |
+| The OpenShift version claim is settled | `oc get clusterversion` → `5.0.0`. The old `README.md` line said 4.36.5, which was never a version of this cluster; corrected, with the AI operator now pinned to what `oc get csv` reports |
 | Failure modes are documented, with numbers | `../SCALE-TESTS.md` — including the ones that are unexplained |
-
-Two of those are **written and rendered, not applied**: `monitoring/` was added on
-2026-12-13 when cluster access had already expired. `oc kustomize` accepts it;
-nothing has fired. Claiming otherwise would be the exact thing this file exists
-to prevent.
 
 ## Open, in the order they will hurt
 
-1. **The access path is a personal 24-hour token.** `~/.kube/config-rhgaudi3s2`
-   authenticates as `kube:admin` with a `sha256~…` token, and those expire in 24
-   hours. It has already expired once mid-session (2026-12-13), which is why the
-   monitoring objects above are unapplied. `ACCESS.md` and `access/` are the
-   replacement — ServiceAccount per operator, `edit` in `agma-spike` only, no
-   `pods/exec` anywhere — but they are written, not run. Until they are, every
-   session still starts with someone pasting a token.
-2. **The idle-500 is unfixed.** Bare 500s on the first burst after ~80 s idle;
+1. **The idle-500 is unfixed.** Bare 500s on the first burst after ~80 s idle;
    root cause inferred from logs, not reproduced. The e2e script warms up for
    exactly this reason, so the scheduled check masks it rather than catching it:
    a real user's first request after a quiet period still fails. Staging traffic
    is bursty by nature, so this will be reported as "the model is broken".
-3. **Monitoring is unapplied and its PromQL is untested.** The two alerts and the
-   PodMonitor above are the right shape, but no series has ever been collected
-   from this namespace, so the kube-state-metrics names they use
-   (`kube_job_status_failed`, `kube_cronjob_status_last_successful_time`) are
-   assumed. There is also no Alertmanager route to a human, so even a firing
-   alert reaches a UI nobody has open. First firing is the test.
-4. **Two public documents disagree on a fact.** `README.md` says this lab runs
-   OpenShift **4.36.5**; the quickstart's verification record says the same
-   cluster ran **5.0.0** on 2026-12-10. One is wrong. `oc get clusterversion`
-   settles it, and that needs item 1.
+2. **A firing alert reaches nobody.** The rules evaluate against real series and
+   were seen firing, but there is no Alertmanager receiver, so the destination is
+   the console's alert list. That is a monitoring-stack change, and it is the
+   difference between "we would know" and "we would notice".
+3. **Access still defaults to `kube:admin`, and nothing rotates.** The
+   ServiceAccount path works, but `~/.kube/config-rhgaudi3s2` is still a
+   `sha256~…` token that expires in 24 hours, and a minted token is not renewed
+   at 1 h 59 m. Also, `edit` grants `pods/exec` **inside `agma-spike`** — it is
+   confined to the demo's own pods, so it is acceptable, but the earlier claim
+   of "no `pods/exec` anywhere" was wrong and is now stated precisely.
+4. **The alerts depend on the platform querier.** OpenShift's user-workload
+   Prometheus does not scrape kube-state-metrics: 176 series in `agma-spike`,
+   zero `kube_*`. The rules only see `kube_job_status_failed` and
+   `kube_cronjob_*` because `thanos-ruler-user-workload` evaluates them against
+   `thanos-querier.openshift-monitoring.svc:9091`. Porting this to a plain
+   Prometheus means giving that Prometheus kube-state-metrics, or the alerts
+   silently never fire.
 5. **The gateway and shim images are cluster-local.** Built into
    `agma-spike`'s registry; there is no Dockerfile for the gateway in this
    repository. A staging cluster needs a build and push step, and its overlay
@@ -63,9 +68,10 @@ to prevent.
    outage — see the rollout policy below.
 7. **The quota is shared by whoever holds the key.** Policy below.
 
-`/ready` still cannot see a misroute. The Job plus the alerts close that in
-practice — but until item 3 is exercised, the honest statement is that the
-window is *covered on paper*.
+`/ready` still cannot see a misroute, and never will: it reports process and
+config health, not routing. The Job plus the alert close that window, and both
+are now live. The remaining exposure is item 2 — the alert exists but does not
+reach a person.
 
 ## Rollout policy (no-surge)
 
@@ -118,10 +124,39 @@ anything above 128 concurrent.
 
 ## Verification
 
-All of the following were run against the live cluster after the health-listener
-change:
+### 2026-12-13, with access restored (live)
 
-- `oc diff -k demo/install/overlays/rhgaudi3s2` → empty, exit 0.
+- `oc get clusterversion` → `5.0.0`, channel `candidate-5.0`; history shows
+  4.22.20 completed 2026-11-03 and 5.0.0 completed 2026-11-04.
+  `oc get csv` → `rhods-operator.3.5.6`, created 2026-12-12.
+- `oc diff -k demo/install/overlays/rhgaudi3s2` → empty, before and after
+  applying the monitoring overlay.
+- `oc apply -k demo/install/monitoring` → `Namespace` configured, `PodMonitor`
+  and `PrometheusRule` created; `oc diff -k demo/install/monitoring` → empty.
+- Target health: `up{namespace="agma-spike"}` = 1, `instance=10.128.0.94:9902`,
+  `endpoint=metrics`, and 176 series in the namespace include `praxis_*`.
+- Ruler state from `thanos-ruler-user-workload` `/api/v1/rules`:
+  `PraxisRoutingCheckFailed` `pending` at `activeAt=02:07:40Z` with one alert,
+  then `firing` after the 5-minute `for:`; `PraxisRoutingCheckStale` `inactive`.
+- Positive test: `praxis-e2e-verifyfail`, a Job created from the CronJob with
+  `CPU_MODEL=granite-31-8b-maas` (wrong on purpose) → `Failed`, log
+  `FAILED: 1 of 5 checks`. That drove the alert; deleting the Job and waiting
+  one scrape returned both rules to `inactive`.
+- Stale rule, by substitution and by guard: `time() - last_success > 60` returned
+  `129.7` (true); with the CronJob suspended, the `unless` clause dropped the
+  series; on revert (`suspend=false`) it returned. Note the guard lags a suspend
+  by one kube-state-metrics scrape (~30–60 s), which `for: 10m` absorbs.
+- Access: `demo/install/access/rbac.yaml` applied; `demo-operator-jkershaw`
+  ServiceAccount created and bound; `make-kubeconfig.sh … --by-ip` wrote a 0600
+  kubeconfig with `tls-server-name` (no `insecure-skip-tls-verify`) and reported
+  `expires: 2026-12-14 04:11 UTC`.
+- `oc create job --from=cronjob/praxis-e2e praxis-e2e-sa-run` under that
+  ServiceAccount token → `Complete`, `OK: 5 of 5 routed as configured`, 10 s.
+  Test Job deleted afterwards.
+- CronJob left live: `*/30 * * * *`, `suspend=false`.
+
+### 2026-12-11/12 (live, unchanged)
+
 - `verify-e2e.sh` → 5/5, `SIMPLE` 0.79 s on `qwen25-3b-maas`, the other four on
   `granite-31-8b-maas`.
 - Pod IP:9902 → `/ready` 200 `{"status":"ok",...}`, `/healthy` 200
@@ -129,25 +164,16 @@ change:
 - `praxis-single` Ready, 0 restarts, readiness probe
   `httpGet /ready :metrics` — kubelet is exercising the HTTP path, not TCP.
 - `/metrics` returns real series (`praxis_process_open_fds …`).
-- `oc create job --from=cronjob/praxis-e2e` → `Succeeded`, exit 0, log ends
-  `OK: 5 of 5 routed as configured`, ~15 s wall clock.
 - Negative test, same Job with `CPU_MODEL=granite-31-8b-maas` → `Failed`, exit 1,
   log `FAIL SIMPLE model qwen25-3b-maas, wanted granite-31-8b-maas (label
-  SIMPLE)` then `FAILED: 1 of 5 checks`. The assertion is proven able to fail.
-- CronJob left live: `*/30 * * * *`, `suspend=false`. Both test Jobs deleted.
+  SIMPLE)` then `FAILED: 1 of 5 checks`.
 
-Everything above is from 2026-12-11/12, against the live cluster. Added
-2026-12-13, with the access token expired — **checked by rendering only**:
+### What is still not verified
 
-- `oc kustomize demo/install/monitoring` → 3 objects (`Namespace`, `PodMonitor`,
-  `PrometheusRule`), exit 0.
-- `oc kustomize demo/install/overlays/rhgaudi3s2` → unchanged, and contains no
-  `monitoring.coreos.com` object, so the installable bundle's `oc diff -k` gate
-  is unaffected.
-- Not run: `oc apply -k demo/install/monitoring`, `oc diff -k` for it, and any
-  query proving the two alert expressions match real series.
-
-Nothing here should be read as "verified" beyond those commands — in particular,
-no load has been run since the probe change, `/ready` does not prove the
-selector or the upstream, and the monitoring overlay has never touched the
-cluster.
+- No load has been run since the health-listener and monitoring changes; the
+  numbers in `../SCALE-TESTS.md` are from before them.
+- `/ready` does not prove the selector map or the upstream — by design.
+- The alert's *delivery* is untested because there is no receiver; "firing in the
+  ruler" is as far as this goes.
+- No Track 1 run exists on this cluster in `docs/verification/`; the recorded one
+  is Oberon, 2026-10-12, Praxis v0.3.0.
