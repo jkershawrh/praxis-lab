@@ -1,7 +1,9 @@
 # Scale tests: where this stack bends
 
 Run 2026-12-11 on `rhgaudi3s2`, against the live demo chain. Every number here
-was measured; inferences are labelled as such. This is a **lab measurement on a
+was measured; inferences are labelled as such. One item was re-measured on
+2026-12-14 — the idle 500s at the gateway, which are dated in place under
+"Traps"; the rest is the 2026-12-11 run. This is a **lab measurement on a
 shared node**, not a benchmark, and not a capacity plan.
 
 Read `README.md` for what the chain is. This file answers three questions:
@@ -316,13 +318,24 @@ into a measurement, and neither is reachable today.
    requests returned a bare `500 Internal Server Error.`, then the next two
    bursts were clean. A single request after idle also 500'd once, and 200'd
    another time (in 4.5 s — the cold path). It is intermittent, not
-   deterministic. Evidence: the gateway access log shows `500 - -` with **no
-   upstream host and no response flag**; Authorino logged the same request IDs
-   as *authorized*; `payload-pre-processing` never logged them. So the failure
-   sits between auth and ext_proc — most likely a stale gRPC connection to
-   `payload-pre-processing` after idle. That attribution is inferred, not
-   proven. **Always warm up and retry a 500 once**; otherwise it looks like the
-   model failing under load.
+   deterministic.
+
+   Re-measured on 2026-12-14 from a fresh `ubi-minimal` client pod, one request
+   at a time, no concurrency: at ~100–110 s gaps, **1 failure in 13**
+   (`http=500`, body `Internal Server Error.`, 0.53 s — not a timeout); at 20 s
+   gaps, **14 of 14** returned 200. So it needs a quiet period near the old
+   ~80 s figure, and it is not connection reuse by a long-lived client. The one
+   observed failure carried no upstream detail in its headers; the successful
+   responses next to it carried `via: 1.1 praxis`, `x-gateway-model-name` and
+   `server: uvicorn`.
+
+   The earlier attribution — a stale gRPC connection from Praxis to
+   `payload-pre-processing` — is an inference from the 2026-12-11 logs, and the
+   logs cannot corroborate it now: `praxis-single` emitted **0 lines in 10
+   minutes** spanning three requests, one of them a 500. Absence of a log line
+   is therefore not evidence about this path at all. Treat the mechanism as
+   unknown. **Always warm up and retry a 500 once**; otherwise it looks like
+   the model failing under load.
 2. **Quota, not capacity.** 1M tokens/hour ≈ 2.5–3 minutes at 38–50 rps. A 429 in a
    long run is the subscription, not the stack.
 3. **The classifier cache.** `LLM_D_SC_CACHE=exact` makes repeated prompts
@@ -360,7 +373,10 @@ into a measurement, and neither is reachable today.
   monotonic (64 beat 32). That inversion is unexplained, not a feature.
 - Memory remains bound to NUMA node 0 while threads span nodes 0–1. The remote-
   memory cost was not removed, only lived with.
-- The idle-500 root cause is an inference from logs, not a reproduced mechanism.
+- The idle-500 root cause is unknown. It reproduces (1 in 13 at ~105 s idle on
+  2026-12-14, 0 in 14 at 20 s), but the failing hop is not identifiable: the
+  `praxis-single` log is effectively silent, so neither the old
+  `payload-pre-processing` inference nor any replacement can be checked from it.
 - Numbers measured from a pod, not through the demo console's Route. Re-measure
   through whatever path the demo actually uses — especially the 0.9 s single
   request, which is the figure the video would show.

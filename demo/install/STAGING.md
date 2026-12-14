@@ -38,11 +38,18 @@ and the root `README.md` are the ones kept current.
 
 ## Open, in the order they will hurt
 
-1. **The idle-500 is unfixed.** Bare 500s on the first burst after ~80 s idle;
-   root cause inferred from logs, not reproduced. The e2e script warms up for
-   exactly this reason, so the scheduled check masks it rather than catching it:
-   a real user's first request after a quiet period still fails. Staging traffic
-   is bursty by nature, so this will be reported as "the model is broken".
+1. **The idle-500 is unfixed.** Bare 500s on the first request after a quiet
+   period; the e2e script warms up for exactly this reason, so the scheduled
+   check masks it rather than catching it: a real user's first request after a
+   quiet period can still fail. Staging traffic is bursty by nature, so this
+   will be reported as "the model is broken".
+   Re-measured 2026-12-14 from a fresh client pod, single requests: **1 failure
+   in 13** at ~100–110 s gaps, **0 in 14** at 20 s gaps, `http=500` with body
+   `Internal Server Error.` in 0.53 s. So it is real, it is intermittent, and it
+   needs roughly 80 s or more of quiet to appear. The root cause is **not**
+   identified: `praxis-single` logged 0 lines across a 10-minute window covering
+   a 500, so the earlier "stale gRPC to `payload-pre-processing`" explanation
+   cannot be supported by log evidence and is now recorded as an inference only.
 2. **A firing alert reaches nobody.** The rules evaluate against real series and
    were seen firing, but there is no Alertmanager receiver, so the destination is
    the console's alert list. That is a monitoring-stack change, and it is the
