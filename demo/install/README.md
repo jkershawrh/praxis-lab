@@ -29,6 +29,10 @@ monitoring/               opt-in; needs the Prometheus operator
   podmonitor-praxis.yaml    scrapes /metrics on the pod's `metrics` port
   prometheusrule-praxis.yaml  alerts on a failed run and on a stale one
 
+access/                   how a person gets in without kube:admin; see ACCESS.md
+  rbac.yaml                 edit in agma-spike, view in ai-models and the MaaS ns
+  make-kubeconfig.sh        mints a ServiceAccount token, writes a 0600 kubeconfig
+
 overlays/rhgaudi3s2/      facts about this machine, and nothing else
   qwen-bind.yaml            VLLM_CPU_OMP_THREADS_BIND=0-47
   qwen-limit.yaml           CPU limit 32 -> 48
@@ -192,7 +196,9 @@ maintained list, with status and the policies that go with it, is
 2. **Monitoring is opt-in and unexercised.** PromQL written from series names,
    not from a real scrape. See "Monitoring" above and item 3 of `STAGING.md`.
 3. **Access is a personal 24-hour token.** The kubeconfig authenticates as
-   `kube:admin` with a token that expires daily — it already has, once.
+   `kube:admin` with a token that expires daily — it already has, once. The
+   replacement (ServiceAccount per operator, `edit` in one namespace) is written
+   up in [ACCESS.md](ACCESS.md) and has not been exercised yet.
 4. **One replica of everything, and no PDBs.** No HA; every model change is a
    short outage.
 5. **Images come from the cluster's own registry.** `praxis-ai-semantic` and

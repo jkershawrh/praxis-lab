@@ -1,0 +1,83 @@
+# RBAC for people who run the demo.
+#
+# Apply once, with an admin session:
+#
+#   oc apply -f demo/install/access/rbac.yaml
+#
+# Then, one admin command per operator — either add their own login to the
+# group, or grant a ServiceAccount they will use:
+#
+#   # a) they have their own cluster identity (preferred: audit names a person)
+#   oc adm groups new praxis-demo-operators alice bob
+#
+#   # b) they do not, so they get their own ServiceAccount
+#   oc -n agma-spike create serviceaccount demo-operator-alice
+#   oc adm policy add-role-to-user edit -z demo-operator-alice -n agma-spike
+#   oc adm policy add-role-to-user view -z demo-operator-alice -n ai-models
+#   oc adm policy add-role-to-user view -z demo-operator-alice -n redhat-ai-gateway-infra
+#
+# The RoleBindings below cover path (a). Path (b) is three `oc adm policy`
+# commands because binding an individual ServiceAccount has to name it, and the
+# ServiceAccount cannot exist before the person does.
+#
+# What is NOT granted, on purpose:
+#   - pods/exec anywhere. The manual e2e path execs into `maas-api`, another
+#     team's pod. `oc create job --from=cronjob/praxis-e2e` runs the same script
+#     in its own pod and needs no exec.
+#   - patch on `namespaces`. The user-workload-monitoring label in
+#     `monitoring/namespace.yaml` is cluster-scoped; a platform admin sets it
+#     once at install.
+#   - anything cluster-scoped. This role runs the demo, it does not install the
+#     platform.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: praxis-demo-operators
+  namespace: agma-spike
+  labels:
+    app.kubernetes.io/part-of: praxis-demo
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: edit
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: praxis-demo-operators
+---
+# Read-only on the model platform: enough to check `LLMInferenceService` status
+# for the sizing claims, not enough to change what is served.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: praxis-demo-operators-view
+  namespace: ai-models
+  labels:
+    app.kubernetes.io/part-of: praxis-demo
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: view
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: praxis-demo-operators
+---
+# Read-only here because the CronJob's client image is pinned to whatever
+# `maas-api` runs, and checking that pin is a legitimate operator task.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: praxis-demo-operators-view
+  namespace: redhat-ai-gateway-infra
+  labels:
+    app.kubernetes.io/part-of: praxis-demo
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: view
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: praxis-demo-operators

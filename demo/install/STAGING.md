@@ -35,9 +35,10 @@ to prevent.
 1. **The access path is a personal 24-hour token.** `~/.kube/config-rhgaudi3s2`
    authenticates as `kube:admin` with a `sha256~…` token, and those expire in 24
    hours. It has already expired once mid-session (2026-12-13), which is why the
-   monitoring objects above are unapplied. Staging needs a ServiceAccount with a
-   deliberately rotated token, or a documented re-login step — not one person's
-   console session.
+   monitoring objects above are unapplied. `ACCESS.md` and `access/` are the
+   replacement — ServiceAccount per operator, `edit` in `agma-spike` only, no
+   `pods/exec` anywhere — but they are written, not run. Until they are, every
+   session still starts with someone pasting a token.
 2. **The idle-500 is unfixed.** Bare 500s on the first burst after ~80 s idle;
    root cause inferred from logs, not reproduced. The e2e script warms up for
    exactly this reason, so the scheduled check masks it rather than catching it:
