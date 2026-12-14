@@ -1,0 +1,22 @@
+# Monitoring for the demo gateway: a scrape target and two alerts.
+#
+# Deliberately a SEPARATE kustomization, applied on top of the install bundle
+# rather than included in it:
+#
+#   oc apply -k demo/install/monitoring
+#
+# The reason is the acceptance rule for the install bundle: `oc diff -k` must be
+# empty, which means everything in it applies cleanly. These objects are
+# `monitoring.coreos.com` CRDs, and a cluster without the Prometheus operator
+# (or with user-workload monitoring disabled) does not have them. Folding them
+# into `base/` would turn "monitoring is unavailable here" into "the whole demo
+# fails to install", so they are opt-in and their absence is visible.
+#
+# Same overlay rule as the install bundle: nothing here is host-specific.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - namespace.yaml
+  - podmonitor-praxis.yaml
+  - prometheusrule-praxis.yaml

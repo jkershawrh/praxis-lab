@@ -1,0 +1,29 @@
+# Scrape the gateway's metrics listener.
+#
+# This closes the "metrics exist for a scraper that doesn't" gap. `/metrics` has
+# been reachable on `admin.metrics_address` (0.0.0.0:9902) since the health
+# split, and until now nothing collected it.
+#
+# `port: metrics` resolves against the container port NAME in
+# `base/praxis-single.yaml`, not the Service. That is why this is a PodMonitor
+# and not a ServiceMonitor: the Service deliberately exposes only 8080, and
+# adding 9902 to it would put the metrics listener on a stable cluster DNS name
+# for anything in the namespace. Scraping the pod keeps the listener reachable
+# by the collector and by nothing else.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: praxis-single
+  namespace: agma-spike
+  labels:
+    app.kubernetes.io/part-of: praxis-demo
+spec:
+  selector:
+    matchLabels:
+      app: praxis-single
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      scheme: http
+      interval: 30s
+      scrapeTimeout: 10s

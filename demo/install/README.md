@@ -24,6 +24,11 @@ base/                     host-agnostic; identical on any cluster
   config/single.yaml        the gateway config (mounted as single.yaml)
   kustomization.yaml        resources + ConfigMap generators
 
+monitoring/               opt-in; needs the Prometheus operator
+  namespace.yaml            relabels agma-spike for user-workload monitoring
+  podmonitor-praxis.yaml    scrapes /metrics on the pod's `metrics` port
+  prometheusrule-praxis.yaml  alerts on a failed run and on a stale one
+
 overlays/rhgaudi3s2/      facts about this machine, and nothing else
   qwen-bind.yaml            VLLM_CPU_OMP_THREADS_BIND=0-47
   qwen-limit.yaml           CPU limit 32 -> 48
@@ -135,6 +140,45 @@ A wrong `PRAXIS_SEMANTIC_SELECTOR_MAP` still reports `Ready` and still returns
 200s; it just routes to the wrong model. `verify-e2e.sh` remains the check for
 that, and it is the one to run after a rebuild.
 
+## Monitoring (opt-in, separate)
+
+```sh
+oc apply -k demo/install/monitoring
+```
+
+That gives `/metrics` a consumer and gives the scheduled check a voice:
+
+- **`PodMonitor praxis-single`** scrapes the container's `metrics` port (9902).
+  It is a PodMonitor, not a ServiceMonitor, because the Service deliberately
+  exposes only 8080 — putting 9902 on the Service would hand the metrics
+  listener a stable cluster DNS name.
+- **`PraxisRoutingCheckFailed`** fires when a `praxis-e2e-*` Job has failed
+  (`kube_job_status_failed > 0`, 5 m). With `backoffLimit: 0` that is one
+  failed run of the routing check.
+- **`PraxisRoutingCheckStale`** fires when no scheduled run has *succeeded* in
+  90 minutes. This is the failure mode a failed-Job alert cannot see: a
+  suspended CronJob, a quota that blocks pod creation, or an edited schedule
+  produces no failed Job at all, just silence.
+
+Three reasons it is a **separate** kustomization rather than part of `base/`:
+
+1. The objects are `monitoring.coreos.com` CRDs. A cluster without the
+   Prometheus operator rejects them, and if they were in `base/` that would mean
+   **the whole demo fails to install** because monitoring is unavailable.
+2. OpenShift only honours these objects in a namespace labelled
+   `openshift.io/user-monitoring: "true"`, which is a property of the platform's
+   monitoring config, not of the demo.
+3. `base/` has one acceptance test — `oc diff -k` empty. Keeping the optional
+   part out preserves it as a single, meaningful gate.
+
+**Honest status: written and rendered, never applied.** `oc kustomize
+demo/install/monitoring` renders three objects cleanly, and the install bundle is
+unchanged by it. The two PromQL expressions assume kube-state-metrics series
+names (`kube_job_status_failed`, `kube_cronjob_status_last_successful_time`) and
+have not been matched against a real scrape from this namespace. There is also no
+Alertmanager receiver configured, so a firing alert currently reaches a UI
+nobody has open — see `STAGING.md`.
+
 ## Known gaps
 
 These are why this is a staging starting point, not a finished install. The
@@ -142,18 +186,23 @@ maintained list, with status and the policies that go with it, is
 **[STAGING.md](STAGING.md)**; this is the summary:
 
 1. **Readiness is HTTP but not end-to-end.** It validates process + config, not
-   the selector map or the upstream — see above. The scheduled Job is what covers
-   that gap, so the two together are a real answer; neither is alone.
-2. **One replica of everything, and no PDBs.** No HA; every model change is a
+   the selector map or the upstream — see above. The scheduled Job covers that
+   gap, and `monitoring/` covers the Job, but the monitoring overlay has never
+   been applied and no alert reaches a human yet.
+2. **Monitoring is opt-in and unexercised.** PromQL written from series names,
+   not from a real scrape. See "Monitoring" above and item 3 of `STAGING.md`.
+3. **Access is a personal 24-hour token.** The kubeconfig authenticates as
+   `kube:admin` with a token that expires daily — it already has, once.
+4. **One replica of everything, and no PDBs.** No HA; every model change is a
    short outage.
-3. **Images come from the cluster's own registry.** `praxis-ai-semantic` and
+5. **Images come from the cluster's own registry.** `praxis-ai-semantic` and
    `classify-shim` are built in-cluster (no Dockerfile in this repo for the
    gateway), so the digest in the overlay is only resolvable on a cluster whose
    registry holds those builds. A staging cluster needs a build+push step, and
    the digests change.
-4. **`--max-num-seqs=16` is untested.** It is the named next lever for
+6. **`--max-num-seqs=16` is untested.** It is the named next lever for
    accelerator throughput; changing it here would be a guess.
-5. **The tuned overlay is opt-in.** `base/` alone runs the stock `auto` binding,
+7. **The tuned overlay is opt-in.** `base/` alone runs the stock `auto` binding,
    which is what any other host should get until its own NUMA layout is checked.
 
 ## Finding that the config was in the wrong namespace

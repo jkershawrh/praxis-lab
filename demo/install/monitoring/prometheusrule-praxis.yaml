@@ -1,0 +1,73 @@
+# Two alerts, for the two ways the demo can be quietly wrong.
+#
+# 1. The scheduled check ran and failed. `cronjob-verify-e2e.yaml` uses
+#    `backoffLimit: 0`, so a misroute leaves exactly one Failed Job and no
+#    retry. Nothing pages anyone today; this is that page.
+#
+# 2. The scheduled check stopped running. This is the failure mode a failed-Job
+#    alert cannot see: a suspended CronJob, a quota that blocks pod creation, or
+#    a schedule that was edited produce no failed Job at all, just silence. The
+#    e2e check exists to answer "is it routing correctly", so a check that has
+#    not succeeded in 90 minutes is itself the incident — 3× the 30-minute
+#    cadence, to absorb one slow run.
+#
+# Both expressions rely on kube-state-metrics series, which OpenShift's
+# user-workload monitoring provides. They have NOT been exercised against this
+# cluster: cluster access was expired when they were written, so this file is
+# rendered, not applied. Treat the first firing as the test.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: praxis-demo
+  namespace: agma-spike
+  labels:
+    app.kubernetes.io/part-of: praxis-demo
+spec:
+  groups:
+    - name: praxis-demo.rules
+      rules:
+        - alert: PraxisRoutingCheckFailed
+          # `kube_job_status_failed` rather than `kube_job_failed`: the latter
+          # carries a `condition` label and is marked experimental in
+          # kube-state-metrics, so it is the one likely to vanish on an upgrade.
+          # With `backoffLimit: 0` any non-zero value here means the run failed.
+          expr: |
+            kube_job_status_failed{namespace="agma-spike", job_name=~"praxis-e2e-.*"} > 0
+          for: 5m
+          labels:
+            severity: warning
+            part_of: praxis-demo
+          annotations:
+            summary: "Praxis routed a prompt to the wrong model (or failed to answer)"
+            description: >-
+              CronJob praxis-e2e has a Failed Job. Its log names the prompt, the
+              label, and the model that answered versus the model the selector
+              map says should have. A wrong PRAXIS_SEMANTIC_SELECTOR_MAP reports
+              Ready and returns 200s, so this Job is the only thing that sees it.
+            runbook: >-
+              oc logs -n agma-spike job/{{ $labels.job_name }}  then
+              oc get deploy praxis-single -n agma-spike -o yaml | grep -A2 SELECTOR_MAP
+        - alert: PraxisRoutingCheckStale
+          # `unless` rather than a boolean combination: a suspended CronJob is a
+          # deliberate act with its own `suspend=false` line in git, so it should
+          # not page. `unless` keeps the left-hand value and drops it only when
+          # the right side matches on the same labels (both series come from
+          # kube-state-metrics with namespace+cronjob+job+instance).
+          expr: |
+            time() - kube_cronjob_status_last_successful_time{namespace="agma-spike", cronjob="praxis-e2e"} > 5400
+            unless kube_cronjob_spec_suspend{namespace="agma-spike", cronjob="praxis-e2e"} == 1
+          for: 10m
+          labels:
+            severity: warning
+            part_of: praxis-demo
+          annotations:
+            summary: "Praxis routing check has not succeeded in 90 minutes"
+            description: >-
+              The e2e CronJob runs every 30 minutes; 90 minutes without a success
+              means the check itself is not running, so "is it routing correctly"
+              currently has no answer. Expect one firing in the first 90 minutes
+              after a fresh install, before the first scheduled success exists —
+              silence that one if it is expected.
+            runbook: >-
+              oc get cronjob praxis-e2e -n agma-spike -o yaml | grep -E 'schedule|suspend'
+              then oc get jobs -n agma-spike --sort-by=.metadata.creationTimestamp

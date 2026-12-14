@@ -5,7 +5,9 @@ This is the honest scoreboard for moving the demo from "runs on one lab node" to
 items marked deferred.
 
 Status was last checked against the live cluster on 2026-12-11, after cluster
-access was lost and recovered (see "Verification" at the end).
+access was lost and recovered (see "Verification" at the end). The session token
+expired on 2026-12-13, so anything dated after that is **rendered, not applied**
+and is labelled as such.
 
 ## Closed
 
@@ -19,30 +21,50 @@ access was lost and recovered (see "Verification" at the end).
 | The gateway is probed over HTTP, not TCP | `/ready` on `admin.metrics_address` (`0.0.0.0:9902`); `/healthy` for liveness; admin API stays on loopback |
 | The gateway exposes metrics at all | `/metrics` on 9902 — selector decisions + latency, the only internal signal the demo has |
 | "Is it routing correctly" answers itself | `cronjob-verify-e2e.yaml`: `ASSERT=1`, every 30 min, fails the Job on a misroute. Negatively tested (wrong model id → `FAILED: 1 of 5`) |
+| `/metrics` has a consumer | `monitoring/podmonitor-praxis.yaml` — scrapes the `metrics` container port; separate kustomization, so a cluster without the Prometheus operator still installs the demo |
+| A failed run, and a *silent* run, both have an alert | `monitoring/prometheusrule-praxis.yaml` — `PraxisRoutingCheckFailed` and `PraxisRoutingCheckStale` (90 min without a success) |
 | Failure modes are documented, with numbers | `../SCALE-TESTS.md` — including the ones that are unexplained |
+
+Two of those are **written and rendered, not applied**: `monitoring/` was added on
+2026-12-13 when cluster access had already expired. `oc kustomize` accepts it;
+nothing has fired. Claiming otherwise would be the exact thing this file exists
+to prevent.
 
 ## Open, in the order they will hurt
 
-1. **Readiness alone cannot see a misroute.** `/ready` returns
-   `{"status":"ok","clusters":{"total":0,"healthy":0,"degraded":0}}` — it proves
-   the process, config file, and health registry are up, and nothing more. A
-   wrong `PRAXIS_SEMANTIC_SELECTOR_MAP` still reports `Ready` and still returns
-   200s while routing to the wrong model. The scheduled Job closes this in
-   practice, but there is an up-to-30-minute window, and nothing pages anyone.
-   Closing it properly means alerting on `kube_job_failed`.
+1. **The access path is a personal 24-hour token.** `~/.kube/config-rhgaudi3s2`
+   authenticates as `kube:admin` with a `sha256~…` token, and those expire in 24
+   hours. It has already expired once mid-session (2026-12-13), which is why the
+   monitoring objects above are unapplied. Staging needs a ServiceAccount with a
+   deliberately rotated token, or a documented re-login step — not one person's
+   console session.
 2. **The idle-500 is unfixed.** Bare 500s on the first burst after ~80 s idle;
    root cause inferred from logs, not reproduced. The e2e script warms up for
    exactly this reason, so the scheduled check masks it rather than catching it:
    a real user's first request after a quiet period still fails. Staging traffic
    is bursty by nature, so this will be reported as "the model is broken".
-3. **The gateway and shim images are cluster-local.** Built into
+3. **Monitoring is unapplied and its PromQL is untested.** The two alerts and the
+   PodMonitor above are the right shape, but no series has ever been collected
+   from this namespace, so the kube-state-metrics names they use
+   (`kube_job_status_failed`, `kube_cronjob_status_last_successful_time`) are
+   assumed. There is also no Alertmanager route to a human, so even a firing
+   alert reaches a UI nobody has open. First firing is the test.
+4. **Two public documents disagree on a fact.** `README.md` says this lab runs
+   OpenShift **4.36.5**; the quickstart's verification record says the same
+   cluster ran **5.0.0** on 2026-12-10. One is wrong. `oc get clusterversion`
+   settles it, and that needs item 1.
+5. **The gateway and shim images are cluster-local.** Built into
    `agma-spike`'s registry; there is no Dockerfile for the gateway in this
    repository. A staging cluster needs a build and push step, and its overlay
    needs new digests. (The CronJob's client image is a public RHOAI image, so it
    is the one piece that travels.)
-4. **One replica of everything, no PDBs.** Every model-template change is a short
+6. **One replica of everything, no PDBs.** Every model-template change is a short
    outage — see the rollout policy below.
-5. **The quota is shared by whoever holds the key.** Policy below.
+7. **The quota is shared by whoever holds the key.** Policy below.
+
+`/ready` still cannot see a misroute. The Job plus the alerts close that in
+practice — but until item 3 is exercised, the honest statement is that the
+window is *covered on paper*.
 
 ## Rollout policy (no-surge)
 
@@ -113,6 +135,18 @@ change:
   SIMPLE)` then `FAILED: 1 of 5 checks`. The assertion is proven able to fail.
 - CronJob left live: `*/30 * * * *`, `suspend=false`. Both test Jobs deleted.
 
+Everything above is from 2026-12-11/12, against the live cluster. Added
+2026-12-13, with the access token expired — **checked by rendering only**:
+
+- `oc kustomize demo/install/monitoring` → 3 objects (`Namespace`, `PodMonitor`,
+  `PrometheusRule`), exit 0.
+- `oc kustomize demo/install/overlays/rhgaudi3s2` → unchanged, and contains no
+  `monitoring.coreos.com` object, so the installable bundle's `oc diff -k` gate
+  is unaffected.
+- Not run: `oc apply -k demo/install/monitoring`, `oc diff -k` for it, and any
+  query proving the two alert expressions match real series.
+
 Nothing here should be read as "verified" beyond those commands — in particular,
-no load has been run since the probe change, and `/ready` does not prove the
-selector or the upstream.
+no load has been run since the probe change, `/ready` does not prove the
+selector or the upstream, and the monitoring overlay has never touched the
+cluster.
