@@ -33,6 +33,7 @@ and the root `README.md` are the ones kept current.
 | There is a non-admin way to run the demo, and it works | `access/make-kubeconfig.sh` minted a `demo-operator-jkershaw` token (2 h, JWT expiry decoded), and `oc create job --from=cronjob/praxis-e2e` under it returned `OK: 5 of 5 routed as configured` in 10 s |
 | That identity is narrower than `kube:admin` | `can-i` under the real token: create jobs in `agma-spike` **yes**; create projects **no**; patch namespaces **no**; `pods/exec` in `redhat-ai-gateway-infra` **no**; read `LLMInferenceService` in `ai-models` **yes** |
 | The OpenShift version claim is settled | `oc get clusterversion` → `5.0.0`. The old `README.md` line said 4.36.5, which was never a version of this cluster; corrected, with the AI operator now pinned to what `oc get csv` reports |
+| Track 1 runs on this cluster, not just on Oberon | `docs/verification/track1.md`: `red` before, `solve.sh`, `green` 7/7, on 2026-12-14 with the pinned v0.3.0 digest; a caller-supplied auth header returned the mock response through the edge Route, and the gateway key is absent from the logs |
 | Failure modes are documented, with numbers | `../SCALE-TESTS.md` — including the ones that are unexplained |
 
 ## Open, in the order they will hurt
@@ -155,6 +156,21 @@ anything above 128 concurrent.
   Test Job deleted afterwards.
 - CronJob left live: `*/30 * * * *`, `suspend=false`.
 
+### 2026-12-14, Track 1 on this cluster (live)
+
+Full record in `../../docs/verification/track1.md`. Brief:
+
+- `validate.py` before → `"state": "red"` (7/7 checks failing on a missing
+  namespace); `solve.sh` → all three rollouts complete; `validate.py` after →
+  `"state": "green"`, 7/7.
+- Pinned Praxis `v0.3.0` (`sha256:ef1f8e21…`), node `amd64`, pods under
+  `restricted` pod security with `RuntimeDefault` seccomp.
+- Edge Route, caller-supplied `Authorization: Bearer` → HTTP 200 in 0.51 s,
+  `model: lab-model`, mock assistant message; gateway-owned key and the caller's
+  header both absent from the Praxis log.
+- `/healthy` answers on the admin listener `127.0.0.1:9901`, and is 404 on the
+  public `:8080` listener in this version.
+
 ### 2026-12-11/12 (live, unchanged)
 
 - `verify-e2e.sh` → 5/5, `SIMPLE` 0.79 s on `qwen25-3b-maas`, the other four on
@@ -175,5 +191,3 @@ anything above 128 concurrent.
 - `/ready` does not prove the selector map or the upstream — by design.
 - The alert's *delivery* is untested because there is no receiver; "firing in the
   ruler" is as far as this goes.
-- No Track 1 run exists on this cluster in `docs/verification/`; the recorded one
-  is Oberon, 2026-10-12, Praxis v0.3.0.
