@@ -163,6 +163,15 @@ anything above 128 concurrent.
   Test Job deleted afterwards.
 - CronJob left live: `*/30 * * * *`, `suspend=false`.
 
+### 2026-12-14, control load run (live)
+
+- `probe.sh praxis 16 16 32` from a fresh `ubi-minimal` pod in `agma-spike`, once
+  with `PROMPT=cpu` and once with `PROMPT=accel`: 16/16 HTTP 200 on each branch,
+  `qwen25-3b-maas` / `granite-31-8b-maas` in every response, `attempts=1`
+  throughout (no 500, no retry).
+- CPU mean 3.91 s but bimodal (4 × ~1.65 s, 12 × ~4.67 s); accelerator mean
+  0.98 s, p95 1.46 s. Numbers and caveats in `../SCALE-TESTS.md`.
+
 ### 2026-12-14, Track 1 on this cluster (live)
 
 Full record in `../../docs/verification/track1.md`. Brief:
@@ -177,6 +186,10 @@ Full record in `../../docs/verification/track1.md`. Brief:
   header both absent from the Praxis log.
 - `/healthy` answers on the admin listener `127.0.0.1:9901`, and is 404 on the
   public `:8080` listener in this version.
+- The project is **still running** on this cluster as standing evidence (three
+  Ready pods). It is not part of the demo bundle and not in either `oc diff -k`
+  gate; remove it with `oc delete project praxis-ai-gateway` when it is no
+  longer wanted, and `solve.sh` recreates it.
 
 ### 2026-12-11/12 (live, unchanged)
 
@@ -193,8 +206,10 @@ Full record in `../../docs/verification/track1.md`. Brief:
 
 ### What is still not verified
 
-- No load has been run since the health-listener and monitoring changes; the
-  numbers in `../SCALE-TESTS.md` are from before them.
+- A 16-wide control burst per branch was re-run on 2026-12-14, after the health
+  listener and monitoring changes: 16/16 HTTP 200 on each branch, the expected
+  model in every response, no retries. Concurrency 32 and above, and every peak
+  figure, still predate those changes; see `../SCALE-TESTS.md`.
 - `/ready` does not prove the selector map or the upstream — by design.
 - The alert's *delivery* is untested because there is no receiver; "firing in the
   ruler" is as far as this goes.

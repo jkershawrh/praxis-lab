@@ -1,9 +1,9 @@
 # Scale tests: where this stack bends
 
 Run 2026-12-11 on `rhgaudi3s2`, against the live demo chain. Every number here
-was measured; inferences are labelled as such. One item was re-measured on
-2026-12-14 — the idle 500s at the gateway, which are dated in place under
-"Traps"; the rest is the 2026-12-11 run. This is a **lab measurement on a
+was measured; inferences are labelled as such. Two things were re-measured on
+2026-12-14 and are dated in place: the idle 500s at the gateway ("Traps") and a
+16-wide control burst per branch ("Control run"). The rest is the 2026-12-11 run. This is a **lab measurement on a
 shared node**, not a benchmark, and not a capacity plan.
 
 Read `README.md` for what the chain is. This file answers three questions:
@@ -64,6 +64,36 @@ why every claim below is a range or a shape, not a single figure.
 The highest level measured on both branches is 128 concurrent; those runs, and
 the 256 attempt that killed the load generator, are in **Peak** (after the CPU
 tuning section).
+
+### Control run, 2026-12-14
+
+The matrix above predates the gateway's health listener and the monitoring
+overlay, so one 16-wide control burst per branch was re-run on the current
+deployment. Same `probe.sh`, same client namespace, same `max_tokens=32`,
+`16` requests at concurrency `16` (one batch), warm-up included as the script
+does it.
+
+| Branch | n | codes | model in every response | mean | p50 | p95 | max | batch rps |
+|---|---|---|---|---|---|---|---|---|
+| `SIMPLE` → `qwen25-3b-maas` | 16 | 200 ×16 | yes | 3.91 s | 4.67 | 4.67 | 4.67 | 3.43 |
+| `else` → `granite-31-8b-maas` | 16 | 200 ×16 | yes | 0.98 s | 0.94 | 1.46 | 1.46 | 10.95 |
+
+What this shows, and what it does not:
+
+- **The chain still routes as configured.** Every response carried the model the
+  selector map names for that prompt, at concurrency, with no retries: the
+  `attempts` column is `1` for all 32 requests, so no 500 occurred (the warm-up
+  call is what suppresses the idle-500, which is why this run cannot say
+  anything about it).
+- **The CPU mean happens to match 2026-12-11 (3.91 s), the shape does not.**
+  That day the 16-wide batch was one tight cluster around 3.87 s; today it was
+  bimodal — four requests at ~1.65 s, twelve at ~4.67 s. Same mean, different
+  distribution, which is the over-committed-node variance described below rather
+  than a stable number. Do not read the match as reproducibility.
+- **Concurrency 16 is where this run stops.** Nothing here re-measures 32 or
+  above, so the wider rows of the matrix and every peak figure are still the
+  2026-12-11 numbers.
+
 
 ## The CPU branch: the wall was thread pinning, then the quota
 
