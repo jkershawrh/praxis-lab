@@ -148,11 +148,30 @@ and the root `README.md` are the ones kept current.
    `thanos-querier.openshift-monitoring.svc:9091`. Porting this to a plain
    Prometheus means giving that Prometheus kube-state-metrics, or the alerts
    silently never fire.
-5. **The gateway and shim images are cluster-local.** Built into
-   `agma-spike`'s registry; there is no Dockerfile for the gateway in this
-   repository. A staging cluster needs a build and push step, and its overlay
-   needs new digests. (The CronJob's client image is a public RHOAI image, so it
-   is the one piece that travels.)
+5. **The gateway and shim images are cluster-local, but both are reproducible
+   from git.** Neither is pullable by another cluster, so staging has to build
+   both and take new digests — but the recipe exists, and it was re-checked on
+   2026-12-16 rather than assumed:
+   - **shim**: `spike/semantic-routing/shim/` carries its own `Dockerfile`;
+     BinaryBuild `--from-dir=shim`, default `dockerfilePath`.
+   - **gateway**: upstream `github.com/praxis-proxy/ai` at **`9c9ffd6d…`** plus
+     `spike/semantic-routing/patch/semantic-http-selector.patch`. That patch
+     still applies cleanly to that commit — verified offline with `git apply
+     --check` against a fresh `--depth 1` fetch, not from memory. It is built as
+     a BinaryBuild from the patched tree with
+     `dockerStrategy.dockerfilePath: Containerfile` and
+     `PRAXIS_AI_FEATURES=full,semantic-http-selector`. The upstream repo ships
+     `Containerfile`, **not** `Dockerfile`, so a build that omits the path
+     fails on a missing file rather than on a code error.
+   What this cluster has and a staging cluster may not: egress to `github.com`
+   from the build pod, the builder base `rust:1.100-alpine3.24`, and 15–25
+   minutes of compile. One thing to decide deliberately: upstream's
+   `Containerfile` pins that base image, while upstream's `rust-toolchain.toml`
+   separately pins channel `1.96.0`, so a rustup-based builder may resolve a
+   different compiler than the image name suggests.
+   A rebuild produces a new digest, so `verify-e2e.sh` must pass again; the
+   `9c9ffd6d` tree has only ever been built on this cluster. (The CronJob's
+   client image is a public RHOAI image, so it is the one piece that travels.)
 6. **Two replicas of the accelerator model, one of everything else, no PDBs.**
    The pair is throughput, not redundancy: both pods are on one node in one
    failure domain, so a drain takes the whole `granite` path down. A rollback to

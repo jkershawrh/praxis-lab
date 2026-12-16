@@ -228,7 +228,7 @@ also covered the same identity. `mint-key.sh` defaults to `maas-unlimited`, so:
 | `ResourceQuota` / `LimitRange` | one runaway replica can take node capacity; requests are 100m/128Mi (Praxis) and 50m/128Mi (shim), so keep replicas at 1 |
 | Own MaaS subscription | shared ceiling, see above |
 | `CronJob` canary | no scheduled check runs in this namespace |
-| Off-cluster portability | the two images are cluster-local references; this overlay does not build anywhere else |
+| Off-cluster portability | the two images are cluster-local references; this overlay does not build anywhere else. The recipe to build them is `spike/semantic-routing/` (pinned upstream SHA + patch + `Containerfile`), re-checked 2026-12-16 — see `STAGING.md` item 5 |
 
 ## Teardown
 
