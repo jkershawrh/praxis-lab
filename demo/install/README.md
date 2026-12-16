@@ -217,8 +217,10 @@ maintained list, with status and the policies that go with it, is
 1. **Readiness is HTTP but not end-to-end.** It validates process + config, not
    the selector map or the upstream — see above. The scheduled Job covers that,
    `monitoring/` covers the Job, and both are now live and were seen to fire.
-2. **No alert reaches a human.** The rules evaluate and fire; there is no
-   Alertmanager receiver, so the destination is the console's alert list.
+2. **No alert reaches a human.** The rules evaluate and fire; the destination is
+   the console's alert list. The platform Alertmanager's receivers carry no
+   integration at all (checked 2026-12-16), so what is missing is a delivery
+   destination — a webhook or relay — not a route.
 3. **Access has moved off `kube:admin`, but it is still a bearer token on disk.**
    `ACCESS.md` documents the ServiceAccount replacement and the `htpasswd`
    identity, both run end to end on 2026-12-16. Nothing rotates automatically, and

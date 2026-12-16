@@ -449,11 +449,14 @@ into a measurement, and neither is reachable today.
    **What is still unknown: the trigger, and why a 500.** Idleness alone is not
    deterministic — with the CronJob suspended, eight consecutive 105 s-gap requests
    after `13:52:48` all returned 200, and the 20-request run 2 that followed
-   (`14:10`–`14:43`, CronJob re-enabled) returned **0 failures**. The auth side
-   cannot close the gap either: Authorino exposes controller-runtime metrics only —
-   no per-request counter, no gRPC listener rate — so whether it saw the call, and
-   *how* it failed, is not observable from outside. And `deny` should have yielded a
-   403; the 500 with a 23-byte body is not the response its own config describes.
+   (`14:10`–`14:43`, CronJob re-enabled) returned **0 failures**. The auth side is
+   not observable *as configured*: the Authorino CR has `spec.metrics: {}`, which
+   exposes controller-runtime families only — no per-request counter, no gRPC
+   listener rate. So whether it saw the call, and *how* it failed, cannot be read
+   today. Authorino does support a `spec.metrics.deep` mode that adds per-request
+   auth-server counters; it is **not enabled and not tested here**, so it is a
+   possible next step, not evidence. And `deny` should have yielded a 403; the 500
+   with a 23-byte body is not the response its own config describes.
 
    Practical rules, unchanged: **always warm up and retry a 500 once**, and never
    read a bare 23-byte 500 as the model failing under load.

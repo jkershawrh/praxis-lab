@@ -76,15 +76,26 @@ and the root `README.md` are the ones kept current.
    EnvoyFilter
    sets `failure_mode_allow: true`, so it cannot fail closed — the old explanation
    is now refuted by configuration, not merely unsupported). The **trigger** is
-   still unknown: idleness alone is not deterministic, and Authorino exports no
-   per-request metric, so *why* the auth call broke cannot be checked from outside.
+   still unknown: idleness alone is not deterministic, and with the Authorino CR on
+   `spec.metrics: {}` there is no per-request counter to read, so *why* the auth call
+   broke cannot be checked from outside. (`spec.metrics.deep` would add one; not
+   enabled, not tested.)
    Full write-up:
    `../SCALE-TESTS.md`, trap 1; raw logs and method:
    `overlays/rhgaudi3s2/evidence/2026-12-16-idle-500.md`.
 2. **A firing alert reaches nobody.** The rules evaluate against real series and
-   were seen firing, but there is no Alertmanager receiver, so the destination is
-   the console's alert list. That is a monitoring-stack change, and it is the
-   difference between "we would know" and "we would notice".
+   were seen firing, but the destination is the console's alert list. Checked on
+   2026-12-16, this is worse than "we have no receiver": the platform Alertmanager's
+   config (`openshift-monitoring/alertmanager-main`) defines three receivers —
+   `Default`, `Watchdog`, `Critical` — and **none of them carries an integration**
+   (no `webhook_configs`, no `email_configs`, no pager). A critical alert is routed
+   to `Critical` and then delivered nowhere. So the blocker is a **delivery
+   destination**, not the plumbing: there is no SMTP relay or webhook URL on this
+   cluster to point at. Given one, the supported path is an `alertmanager:` block in
+   `user-workload-monitoring-config` (which spawns a user-workload Alertmanager and
+   leaves the platform one untouched) rather than editing the operator-managed
+   secret, which is reverted. That is the difference between "we would know" and
+   "we would notice".
 3. **Access no longer goes through `kube:admin`, and the token now lives 30 days.**
    An additive `HTPasswd` provider now exists (`ACCESS.md`, "Stage 1"), so a
    session is `oc login -u jkershaw` against a password that does not expire:
