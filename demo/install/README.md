@@ -205,8 +205,12 @@ Two things that are still true, and are not small:
   because they are evaluated by `thanos-ruler-user-workload`, which queries the
   platform querier. Anyone who copies this pattern into a plain Prometheus
   deployment needs to know that.
-- **There is no Alertmanager receiver.** A firing alert reaches the console's
-  alert list, which nobody has open. See `STAGING.md`.
+- **The platform Alertmanager has no receiver, so `monitoring/` adds one.** A
+  firing alert used to reach the console's alert list, which nobody has open. The
+  platform config's three receivers carry no integration, and the secret is
+  CMO-owned. `monitoring/` now enables a user-workload Alertmanager and routes
+  this namespace's alerts to a log sink (`alert-sink`), which was verified firing
+  and resolved. A log sink is not a pager — see `STAGING.md`.
 
 ## Known gaps
 
@@ -217,10 +221,14 @@ maintained list, with status and the policies that go with it, is
 1. **Readiness is HTTP but not end-to-end.** It validates process + config, not
    the selector map or the upstream — see above. The scheduled Job covers that,
    `monitoring/` covers the Job, and both are now live and were seen to fire.
-2. **No alert reaches a human.** The rules evaluate and fire; the destination is
-   the console's alert list. The platform Alertmanager's receivers carry no
-   integration at all (checked 2026-12-16), so what is missing is a delivery
-   destination — a webhook or relay — not a route.
+2. **Alerts are delivered, but to a log sink rather than a human.** The rules
+   evaluate and fire, and the platform Alertmanager's receivers carry no
+   integration at all (checked 2026-12-16). `monitoring/` therefore enables a
+   user-workload Alertmanager and routes this namespace's alerts to an
+   `AlertmanagerConfig` pointing at a log sink pod; a test alert was measured
+   firing and resolving through it. That converts "delivered to nobody" into
+   "delivered somewhere readable" — pointing `url` at a pager or relay is the
+   remaining step, and it is one line.
 3. **Access has moved off `kube:admin`, but it is still a bearer token on disk.**
    `ACCESS.md` documents the ServiceAccount replacement and the `htpasswd`
    identity, both run end to end on 2026-12-16. Nothing rotates automatically, and

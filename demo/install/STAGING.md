@@ -87,19 +87,36 @@ and the root `README.md` are the ones kept current.
    Full write-up:
    `../SCALE-TESTS.md`, trap 1; raw logs and method:
    `overlays/rhgaudi3s2/evidence/2026-12-16-idle-500.md`.
-2. **A firing alert reaches nobody.** The rules evaluate against real series and
-   were seen firing, but the destination is the console's alert list. Checked on
-   2026-12-16, this is worse than "we have no receiver": the platform Alertmanager's
-   config (`openshift-monitoring/alertmanager-main`) defines three receivers —
-   `Default`, `Watchdog`, `Critical` — and **none of them carries an integration**
-   (no `webhook_configs`, no `email_configs`, no pager). A critical alert is routed
-   to `Critical` and then delivered nowhere. So the blocker is a **delivery
-   destination**, not the plumbing: there is no SMTP relay or webhook URL on this
-   cluster to point at. Given one, the supported path is an `alertmanager:` block in
-   `user-workload-monitoring-config` (which spawns a user-workload Alertmanager and
-   leaves the platform one untouched) rather than editing the operator-managed
-   secret, which is reverted. That is the difference between "we would know" and
-   "we would notice".
+2. **A firing alert now reaches a receiver; it still reaches no human.** As of
+   2026-12-16 the delivery path works end to end, and the earlier finding stands:
+   the platform Alertmanager's config (`openshift-monitoring/alertmanager-main`)
+   defines three receivers — `Default`, `Watchdog`, `Critical` — and **none of them
+   carries an integration** (no `webhook_configs`, no `email_configs`, no pager), so
+   a critical alert was routed to `Critical` and delivered nowhere. The fix does not
+   touch that operator-managed secret. It enables a **user-workload** Alertmanager
+   (`alertmanager-user-workload`, 1 replica) via two lines in
+   `user-workload-monitoring-config`, and adds an `AlertmanagerConfig` in the lab
+   namespace that points at a log sink pod
+   (`monitoring/alertmanagerconfig.yaml`, `monitoring/alert-sink.yaml`).
+
+   Measured, not inferred: a test rule in `agma-spike` fired, the sink logged
+   `status=firing` 67 s after the rule was applied, and `status=resolved` ~4 min
+   after it was deleted; `alertmanager_notifications_total{integration="webhook"}`
+   went **2 → 4** with `..._failed_total` zero on every reason. The sink is a real
+   receiver (it parses the v4 webhook payload), so `oc logs deploy/alert-sink` is a
+   delivery record a reviewer can read.
+
+   Two honest caveats. First, a log sink is **not a paging path** — it converts
+   "delivered to nobody" into "delivered somewhere a person must look", which is an
+   improvement but not coverage; a real endpoint is a one-line change to `url` in
+   that `AlertmanagerConfig`. Second, the earlier version of this item called the
+   fix "an `alertmanager:` block in `user-workload-monitoring-config`". That is
+   only half right and was corrected by trying it: the config-map schema rejects a
+   raw `alertmanager.config` (`unknown field "alertmanager.config"`); the supported
+   split is `enabled`/`enableAlertmanagerConfig` in the config map and the receivers
+   in an `AlertmanagerConfig` CR. Scoping is `alertmanagerConfigMatcherStrategy:
+   OnNamespace`, so this receiver sees only `namespace: agma-spike` alerts and
+   cannot intercept anyone else's.
 3. **Access no longer goes through `kube:admin`, and the token now lives 30 days.**
    An additive `HTPasswd` provider now exists (`ACCESS.md`, "Stage 1"), so a
    session is `oc login -u jkershaw` against a password that does not expire:
@@ -277,5 +294,8 @@ Full record in `../../docs/verification/track1.md`. Brief:
   model in every response, no retries. Concurrency 32 and above, and every peak
   figure, still predate those changes; see `../SCALE-TESTS.md`.
 - `/ready` does not prove the selector map or the upstream — by design.
-- The alert's *delivery* is untested because there is no receiver; "firing in the
-  ruler" is as far as this goes.
+- The alert's *delivery* is now measured: a test rule fired and resolved through
+  the user-workload Alertmanager into a log sink, with
+  `alertmanager_notifications_total{integration="webhook"}` moving 2 → 4 and no
+  failures. What is *not* covered is a human: the sink is a pod log, so the alert
+  is retrievable but nobody is paged. See `STAGING.md` item 2.

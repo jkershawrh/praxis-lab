@@ -1,4 +1,5 @@
-# Monitoring for the demo gateway: a scrape target and two alerts.
+# Monitoring for the demo gateway: a scrape target, two alerts, and a receiver
+# for them to land in.
 #
 # Deliberately a SEPARATE kustomization, applied on top of the install bundle:
 #
@@ -17,9 +18,26 @@
 # how the base bundle's `oc diff -k` gate broke the first time this was applied.
 #
 # Same overlay rule as the install bundle: nothing here is host-specific.
+#
+# `alert-sink.yaml` and `alertmanagerconfig.yaml` are the delivery half. The rules
+# above can fire without them — they would simply be delivered to nobody, which is
+# the default state of this cluster: the platform Alertmanager's receivers have no
+# `webhook_configs` and no `email_configs`. Two cluster-level settings must be in
+# place first, and they are deliberately NOT in this kustomization because they are
+# cluster policy rather than lab objects:
+#
+#   oc -n openshift-user-workload-monitoring patch cm user-workload-monitoring-config \
+#     --type=merge -p '{"data":{"config.yaml":"$(existing)\nalertmanager:\n  enabled: true\n  enableAlertmanagerConfig: true\n"}}'
+#
+# (Append those two lines to the existing `config.yaml`; do not replace it — it
+# carries the telemetry `remoteWrite` block.) With them set, CMO creates
+# `alertmanager-user-workload` and points user-workload Prometheus and Thanos
+# Ruler at it, and the `AlertmanagerConfig` in this directory is honoured.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
 resources:
   - podmonitor-praxis.yaml
   - prometheusrule-praxis.yaml
+  - alert-sink.yaml
+  - alertmanagerconfig.yaml

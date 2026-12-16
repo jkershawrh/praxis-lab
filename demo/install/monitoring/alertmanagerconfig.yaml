@@ -1,0 +1,50 @@
+# Route this namespace's alerts to a receiver.
+#
+# `AlertmanagerConfig` is the supported way to add a destination without editing
+# the CMO-owned Alertmanager secret. Two cluster-level preconditions gate it, and
+# both live in `openshift-user-workload-monitoring/user-workload-monitoring-config`
+# because they are cluster policy, not lab objects:
+#
+#   alertmanager:
+#     enabled: true                  # otherwise there is no UWM Alertmanager at all
+#     enableAlertmanagerConfig: true  # otherwise AlertmanagerConfig is ignored
+#
+# With those set, the Cluster Monitoring Operator creates a second Alertmanager
+# (`alertmanager-user-workload`, 1 replica) and points user-workload Prometheus and
+# Thanos Ruler at it. That is the useful part: the platform Alertmanager's
+# receivers carry no integration, so before this change every alert from this
+# namespace was delivered to nobody.
+#
+# Scoping: the UWM Alertmanager is created with
+# `alertmanagerConfigMatcherStrategy: OnNamespace`, so this config applies only to
+# alerts that carry `namespace: agma-spike`. Platform and other namespaces' alerts
+# never reach this receiver, and this receiver cannot be used to intercept them.
+#
+# The one host-specific thing a real deployment changes is `url`: point it at a
+# pager, chat webhook, or SMTP bridge. In the lab it points at the log sink in
+# `alert-sink.yaml`, where `oc logs deploy/alert-sink` is the delivery record.
+apiVersion: monitoring.coreos.com/v1alpha1
+kind: AlertmanagerConfig
+metadata:
+  name: praxis-demo
+  namespace: agma-spike
+  labels:
+    app.kubernetes.io/part-of: praxis-demo
+spec:
+  route:
+    receiver: praxis-webhook
+    groupBy: ["alertname"]
+    # Short waits: this is a lab, and an alert that takes five minutes to appear
+    # in the log looks like a broken alert. `repeatInterval` is long so a
+    # persisting alert does not spam the sink.
+    groupWait: 10s
+    groupInterval: 1m
+    repeatInterval: 4h
+  receivers:
+    - name: praxis-webhook
+      webhookConfigs:
+        - url: http://alert-sink.agma-spike.svc:8080/alerts
+          # Needed to verify recovery, not just firing: a resolved notification
+          # is the only evidence that the alert actually cleared rather than
+          # being forgotten.
+          sendResolved: true

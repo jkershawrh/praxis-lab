@@ -1,0 +1,158 @@
+# A place for alerts to land: the last hop of the delivery path.
+#
+# Without this, the chain is complete up to Alertmanager and then stops. The
+# platform Alertmanager (`openshift-monitoring/alertmanager-main`) ships with
+# receivers that carry no integration at all, so an alert can fire, be visible in
+# the console, and reach nobody:
+#
+#   $ oc -n openshift-monitoring get secret alertmanager-main-generated \
+#       -o jsonpath='{.data.alertmanager\.yaml}' | base64 -d
+#   receivers:
+#   - name: Default
+#   - name: Watchdog
+#   - name: Critical
+#     ...
+#
+# Nothing there has a `webhook_configs` or `email_configs` block, and the secret
+# is owned by the Cluster Monitoring Operator, so editing it directly is a change
+# the next reconcile reverts.
+#
+# This is a real receiver, not a mock: it parses the Alertmanager v4 webhook
+# payload and logs one line per notification, so `oc logs deploy/alert-sink` is
+# the delivery record. `status=firing` and `status=resolved` both appear, which is
+# what makes `sendResolved: true` in the AlertmanagerConfig verifiable rather than
+# assumed.
+#
+# In a lab, "alerts go to a pod log you can read" is a legitimate destination —
+# it is strictly better than the default, where they go nowhere. It is not a
+# paging path. Pointing it at a real endpoint is a one-line change in
+# `alertmanagerconfig.yaml`.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: alert-sink-script
+  namespace: agma-spike
+  labels:
+    app.kubernetes.io/part-of: praxis-demo
+data:
+  recv.py: |
+    import json
+    import sys
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            n = int(self.headers.get("content-length") or 0)
+            body = self.rfile.read(n)
+            sys.stdout.write("RECEIVED %s %s %d bytes\n" % (self.command, self.path, len(body)))
+            try:
+                doc = json.loads(body)
+                alerts = doc.get("alerts") or []
+                if not alerts:
+                    sys.stdout.write("  (no alerts array)\n")
+                for a in alerts:
+                    labels = a.get("labels", {})
+                    sys.stdout.write(
+                        "  ALERT name=%s status=%s severity=%s namespace=%s\n"
+                        % (
+                            labels.get("alertname"),
+                            a.get("status"),
+                            labels.get("severity"),
+                            labels.get("namespace"),
+                        )
+                    )
+            except Exception as exc:  # noqa: BLE001
+                sys.stdout.write("  (body is not JSON: %s)\n" % exc)
+            sys.stdout.flush()
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok\n")
+
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"alert-sink up\n")
+
+        def log_message(self, *args):
+            pass
+
+
+    if __name__ == "__main__":
+        sys.stdout.write("alert-sink listening on 0.0.0.0:8080\n")
+        sys.stdout.flush()
+        HTTPServer(("0.0.0.0", 8080), Handler).serve_forever()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: alert-sink
+  namespace: agma-spike
+  labels:
+    app.kubernetes.io/part-of: praxis-demo
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: alert-sink
+  template:
+    metadata:
+      labels:
+        app: alert-sink
+        app.kubernetes.io/part-of: praxis-demo
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: sink
+          # Pinned by digest: `:latest` would make the receiver change under a
+          # test whose whole point is that delivery is repeatable.
+          image: registry.redhat.io/ubi9/python-311@sha256:7b6cb58d3ff034df7b300800bd89a469d9bd2f739d43250d76b9c9e805307ab5
+          command: ["python3", "/opt/sink/recv.py"]
+          ports:
+            - name: http
+              containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            runAsNonRoot: true
+          resources:
+            # It handles a handful of notifications an hour; this is sized for
+            # "never the reason a namespace is full", not for throughput.
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          volumeMounts:
+            - name: script
+              mountPath: /opt/sink
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+      volumes:
+        - name: script
+          configMap:
+            name: alert-sink-script
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: alert-sink
+  namespace: agma-spike
+  labels:
+    app.kubernetes.io/part-of: praxis-demo
+spec:
+  selector:
+    app: alert-sink
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
