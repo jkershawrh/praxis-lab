@@ -1,0 +1,47 @@
+# Objects base/ carries that only the demo needs. Kustomize has no "exclude",
+# so each one is deleted by a strategic-merge `$patch: delete`. The pattern is
+# the same as deploy/kustomize/overlays/rhpds/remove-lab-resources.yaml.
+
+# The demo's namespace. Cluster-scoped, so the `namespace:` transformer does
+# not rename it — leaving it in would make this overlay try to manage agma-spike
+# from a command meant for another tenant.
+$patch: delete
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agma-spike
+---
+# The model definitions. These are applied into `ai-models` by the demo's own
+# install; rendering them here would ask this namespace to deploy two vLLM
+# workloads and would collide with the running ones.
+$patch: delete
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceService
+metadata:
+  name: qwen25-3b-maas
+  namespace: ai-models
+---
+$patch: delete
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceService
+metadata:
+  name: granite-31-8b-maas
+  namespace: ai-models
+---
+# The demo's routing canary. Every run is 6 requests against the shared
+# 1M tokens/hour ceiling, and it asserts demo-specific routing (SIMPLE vs else).
+# Testers run their own checks; a canary for someone else's config is noise.
+$patch: delete
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: praxis-e2e
+  namespace: agma-spike
+---
+# Generated from base/scripts/verify-e2e.sh; only the CronJob above mounted it.
+$patch: delete
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: praxis-e2e-script
+  namespace: agma-spike

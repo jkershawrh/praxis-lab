@@ -1,0 +1,15 @@
+# The tenant namespace. Kept out of base/ on purpose: base describes the demo,
+# and `agma-spike` is one of its objects.
+#
+# No `openshift.io/user-monitoring` label: nothing monitors this namespace, and
+# the label only matters when a PodMonitor or PrometheusRule is placed here.
+# Claims about alerting in README.md are stated as absent rather than implied.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: qs-factory
+  labels:
+    app.kubernetes.io/part-of: praxis-quickstart-factory
+  annotations:
+    praxis.demo/owner: quickstart-factory
+    praxis.demo/source: demo/install/factory

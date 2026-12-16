@@ -75,8 +75,10 @@ run() {
 
 echo "prompt                                       label      http/time              model                  answer"
 
-# The gateway can return 500 on the first request after ~80 s idle (a stale
-# internal connection, see SCALE-TESTS.md). Burn one call so the five readings
+# The gateway can return a 23-byte 500 on the first request after ~80 s idle.
+# It is a local reply from Kuadrant's WASM shim whose gRPC call to the auth
+# service failed — the same shape as a deliberate Authorino outage, and not the
+# model (see SCALE-TESTS.md, trap 1). Burn one call so the five readings
 # below are about routing, not connection reuse. A scheduled run is *always*
 # idle, so this warm-up is load-bearing for the CronJob, not just a convenience.
 curl -s --max-time 60 -o /dev/null -X POST "$PRAXIS" -H 'Content-Type: application/json' \

@@ -33,6 +33,13 @@ access/                   how a person gets in without kube:admin; see ACCESS.md
   rbac.yaml                 edit in agma-spike, view in ai-models and the MaaS ns
   make-kubeconfig.sh        mints a ServiceAccount token, writes a 0600 kubeconfig
 
+factory/                  a tenant for the quickstart factory, not the demo;
+                          see factory/README.md for what it does and does not prove
+  kustomization.yaml        overlay on base/, images pinned by digest
+  namespace.yaml            qs-factory
+  remove-demo-only.yaml     deletes the LLMIS objects, the canary and its script
+  mint-key.sh               mints a MaaS key under the caller's own identity
+
 overlays/rhgaudi3s2/      facts about this machine, and nothing else
   qwen-bind.yaml            VLLM_CPU_OMP_THREADS_BIND=0-47
   qwen-limit.yaml           CPU limit 32 -> 48
