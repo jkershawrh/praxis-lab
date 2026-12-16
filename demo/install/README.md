@@ -219,11 +219,15 @@ maintained list, with status and the policies that go with it, is
    `monitoring/` covers the Job, and both are now live and were seen to fire.
 2. **No alert reaches a human.** The rules evaluate and fire; there is no
    Alertmanager receiver, so the destination is the console's alert list.
-3. **Access is still a 24-hour token by default.** `ACCESS.md` documents the
-   ServiceAccount replacement and it has now been run end to end, but nothing
-   rotates automatically and `~/.kube/config-rhgaudi3s2` is still `kube:admin`.
-   `edit` also grants `pods/exec` inside `agma-spike` — unavoidable with the
-   stock role, and confined to the demo's own pods.
+3. **Access has moved off `kube:admin`, but it is still a bearer token on disk.**
+   `ACCESS.md` documents the ServiceAccount replacement and the `htpasswd`
+   identity, both run end to end on 2026-12-16. Nothing rotates automatically, and
+   the OAuth login token lifetime is now 30 days cluster-wide (a leaked login token
+   lives a month; ServiceAccount tokens are separate and uncapped by that policy).
+   `~/.kube/config-rhgaudi3s2` remains `kube:admin` on purpose: it is the
+   only identity that can patch the Namespace. `edit` also grants `pods/exec`
+   inside `agma-spike` — unavoidable with the stock role, and confined to the
+   demo's own pods.
 4. **One replica of everything, and no PDBs.** No HA; every model change is a
    short outage.
 5. **Images come from the cluster's own registry.** `praxis-ai-semantic` and

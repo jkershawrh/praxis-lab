@@ -2,7 +2,9 @@
 
 Right now the demo is reached with `~/.kube/config-rhgaudi3s2`, which authenticates
 as **`kube:admin`** using a `sha256~…` token. Those expire **24 hours** after they
-are minted. That has already cost a session: on 2026-12-13 the token expired
+are minted (the cluster default at the time; the policy was raised to 30 days on
+2026-12-16 — see the addendum under Stage 1). That has already cost a session: on
+2026-12-13 the token expired
 mid-work, and the monitoring overlay in `monitoring/` could not be applied because
 of it. (It was applied later the same day, once a fresh token existed.)
 
@@ -104,9 +106,10 @@ role should carry generally.
 demo/install/access/make-kubeconfig.sh demo-operator-jkershaw
 ```
 
-It creates a token with `oc create token` (default 24 h; `--duration` up to what
-the API server allows), writes `~/.kube/config-rhgaudi3s2` with mode `600`, and
-prints **only the identity and the expiry** — never the token.
+It creates a token with `oc create token` — the script's own default is **24 h**
+(`--duration` changes it; `oc` on its own asks the server, which returns **1 h**
+here) — writes `~/.kube/config-rhgaudi3s2` with mode `600`, and prints **only the
+identity and the expiry** — never the token.
 
 Two safety behaviours, both added after the first live run:
 
@@ -132,9 +135,8 @@ demo/install/access/make-kubeconfig.sh demo-operator-jkershaw --by-ip && oc whoa
 - **A bearer token on disk is still a credential.** Mode 600 and a short life are
   the mitigation, not a solution. Real answer is OIDC or an `htpasswd` identity
   per person; that is a cluster configuration change, not a demo one. **Executed
-  2026-12-16** — see "Stage 1" below. It removes the password-in-chat problem but
-  *not* the 24-hour token, which is a property of the OpenShift OAuth server, not
-  of the kubeconfig.
+  2026-12-16** — see "Stage 1" below. It removes the password-in-chat problem; the
+  token lifetime is separate and is now **30 days** (see "Stage 1, addendum").
 - **Nothing rotates automatically.** If a token is minted for 168 h, nothing
   renews it at 167 h. What does work, verified on 2026-12-13: re-running the
   script under the ServiceAccount's *own* kubeconfig mints a fresh token, because
@@ -324,19 +326,70 @@ after an RBAC or group change, re-login before concluding the grant is broken.
 
 ### What Stage 1 did *not* buy
 
-**The token is still 24 hours.** I predicted an acceptance test of "a login still
-valid after 30 hours" and it does not pass. The login writes a single `token` key
-— no `refresh-token` — because OpenShift's OAuth server issues 24-hour access
-tokens and no refresh token; the 30-day object is the authorization grant, which
-`oc` does not use on your behalf. `spec.tokenConfig` is empty, so the cluster
-default applies.
+**The token was still 24 hours at the moment Stage 1 landed.** I predicted an
+acceptance test of "a login still valid after 30 hours" and it did not pass. The
+login writes a single `token` key — no `refresh-token` — because OpenShift's OAuth
+server issues 24-hour access tokens by default and no refresh token; the 30-day
+object is the authorization grant, which `oc` does not use on your behalf.
 
-What actually changed is smaller and worth stating plainly: **renewal is now one
-command against a password that does not expire**, with no console, no
+What Stage 1 changed on its own is smaller and worth stating plainly: **renewal is
+now one command against a password that does not expire**, with no console, no
 `kube:admin`, and no credential passing through a chat window. That is what makes
-the check repeatable. A 30-day session would need
-`spec.tokenConfig.accessTokenMaxAgeSeconds`, which is a cluster-wide policy change
-and has not been made.
+the check repeatable.
+
+#### Addendum: the token lifetime, changed 2026-12-16
+
+The lifetime is a cluster-wide OAuth policy (`spec.tokenConfig`), separate from the
+identity provider, and it was changed the same afternoon:
+
+```sh
+oc patch oauth cluster --type=merge \
+  -p '{"spec":{"tokenConfig":{"accessTokenMaxAgeSeconds":2592000}}}'   # 30 days
+```
+
+Applied `14:07:08Z`. **It did not appear to work, and that is the useful part.**
+A token minted 18 s later (`14:07:26Z`) still reported `expiresIn 86400`, which is
+exactly long enough to conclude the patch had been ignored. It had not: the
+authentication operator pushed the value into the
+`openshift-authentication/v4-0-config-system-cliconfig` ConfigMap (`14:07:11Z`) and
+nothing rolled — the `openshift-oauth-apiserver` apiserver pod is still 26 days old
+and the `oauth-openshift` deployment 159 days. A token minted `14:09:40Z` — 2½
+minutes after the patch — reports `expiresIn 2592000`.
+
+So: **there is a propagation lag of a couple of minutes, and no rollout to watch
+for.** If you verify a `tokenConfig` change by minting a token immediately, you will
+wrongly conclude it failed. Mint again after ~2 minutes.
+
+`expiresIn 2592000` is what the API reports, not something observed over 30 days;
+the "still valid after 30 hours" test is passed by the reported expiry, not by
+elapsed time.
+
+**Scope: this is the OAuth (login) token only.** It does **not** bound
+ServiceAccount tokens, which are what `make-kubeconfig.sh` mints. Measured on
+2026-12-16 with `oc create token` in `agma-spike`, decoding the JWT `iat`/`exp`:
+
+| Requested | Granted |
+|---|---|
+| (no `--duration`) | **1 h** — the server default, not 24 h |
+| `--duration=2h` | 2 h |
+| `--duration=9000h` | 9000 h (~375 days) — **no 30-day cap** |
+
+So the 30-day policy is a floor under the human path and nothing at all under the
+ServiceAccount path: an SA token's life is whatever `--duration` asks for. If a
+long-lived SA token is a problem, the fix is the duration you pass, not the OAuth
+policy.
+
+The trade-off is real and is the reason this was not done earlier: **a leaked token
+now lives a month.** The password is rotatable in one `htpasswd` edit, but a copied
+token is not revocable except by deleting its `OAuthAccessToken` object. Anyone
+handing this cluster to a wider audience should weigh 30 days against that.
+
+Reversal is the same patch with the field removed:
+
+```sh
+oc patch oauth cluster --type=json \
+  -p '[{"op":"remove","path":"/spec/tokenConfig/accessTokenMaxAgeSeconds"}]'
+```
 
 ### Rollback
 
