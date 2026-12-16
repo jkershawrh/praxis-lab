@@ -249,7 +249,11 @@ Define beats in `demo/ui/beats.yaml`:
   expect: {label: MEDIUM, model: granite-31-8b-maas, pool: accelerator, http: 200}
 - id: admission-metered
   do: mint-key(subscription=maas-metered) then send 4 identical chat requests
-  expect: {http: [200,200,200,429]}      # tokens 120/1m; verify live, do not assume
+  expect: {http: [200,200,200,429]}      # tokens 120/1m
+  # measured 2026-12-16 in qs-factory, direct to the gateway: 200,200,200,429
+  # with ~40-token requests. The 4th is refused because the check runs before
+  # the request's own tokens are counted. Refusal body: 18 bytes, text/plain
+  # "Too Many Requests", no Retry-After. Wait > 60 s before repeating the beat.
 - id: degraded-classifier
   do: scale classify-shim to 0, wait for 0 pods, send the SIMPLE prompt
   expect: {label: null, model: granite-31-8b-maas, http: 200, note: "degrades up"}

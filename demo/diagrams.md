@@ -114,7 +114,7 @@ flowchart TD
     G -->|"no token, or a bad one<br/>(auth service answering)"| G1["401 before any model [M]"]
     G -.->|"auth service unreachable:<br/>deny applies to everyone"| G4["500, 23-byte body,<br/>even with no token [M]"]
     G -->|"key valid, subscription<br/>does not list this model"| G2["403 [M]"]
-    G -->|"subscription quota spent"| G3["429 token rate limit [C]"]
+    G -->|"subscription quota spent"| G3["429 token rate limit [M]"]
     G -->|"admitted"| H{"route matches<br/>publishers/ns/models/name?"}
     H -->|"no"| H1["404 NR [M]"]
     H -->|"yes"| I["vLLM 200, served id short [M]"]
@@ -126,9 +126,18 @@ Two notes that the drawing cannot carry:
   policy derives its model key from the path's *publisher namespace*, not the
   model (`migration/maas-enablement-investigation.md`, Step 13). Routing was
   fine; the subscription scope was not.
-- The 429 is configured and is the video's `admission-metered` beat, but the
-  measured 2026-12-11 run in `README.md` records only 200s. Tagged `[C]` on
-  purpose: do not quote a 429 as measured.
+- The 429 was `[C]` until it was measured on 2026-12-16 in `qs-factory`: a
+  `maas-metered` key (120 tokens / 1m per model), the gateway called directly so
+  Praxis is not in the path. Shape: **18 bytes of `text/plain`
+  `Too Many Requests`**, ~0.1 s, **no** `ratelimit-*` header and no
+  `Retry-After`. Semantics: the limit is checked at the **start** of a request
+  against usage already reported, so the request that crosses the ceiling
+  **succeeds** and its successor is refused — ~40-token requests give exactly
+  `200, 200, 200, 429`, while one `max_tokens: 150` request gives `200` then
+  `429`. The count is aggregated per subscription and model, not per key. The
+  handoff's `admission-metered` beat is therefore reproducible rather than
+  arithmetic; the 2026-12-11 run recorded only 200s because the window was
+  empty.
 - The dashed 500 branch is a different failure class, not a bigger 401. When the
   auth service itself does not answer, `failureMode: deny` returns a **local 500**
   with a 23-byte `Internal Server Error.` — and a caller with **no** token gets
@@ -207,7 +216,7 @@ flowchart TD
     P1 --> P2{"Kuadrant WASM shim<br/>auth-service -> Authorino<br/>200 ms, failureMode deny [C]"}
     P2 -->|"denied: 401, or 403 on subscription scope [M]"| X1["rejected before any model [M]"]
     P2 -->|"ok: identity + subscription"| P3{"rate-limit check<br/>Limitador 100 ms, fail open [C]"}
-    P3 -->|"over budget"| X2["429 [C]"]
+    P3 -->|"over budget"| X2["429 [M]"]
     P3 -->|"under budget"| P4["router: route table keyed on<br/>publishers/ns/models/name [M]"]
     P4 -->|"no route"| X3["404 NR [M]"]
     P4 -->|"route found"| P5["upstream cluster to the<br/>LLMInferenceService endpoint"]

@@ -212,8 +212,22 @@ measured sustained rate (~41 rps on two replicas) the hour's budget is gone in
 - Load tests are announced, or run against a subscription created for them.
 - One shared key means one tester's load test starves everyone else for the rest
   of the hour, and the symptom is 429s that look like a stack limit.
-- `maas-metered` (120 tokens/minute) is for demonstrating the 429 beat. It is
+- `maas-metered` (120 tokens/minute) is for demonstrating the 429 beat, and the
+  beat is now measured on `qwen25-3b-maas` (2026-12-16, `qs-factory`): from an
+  empty window, a `max_tokens: 150` call answered `200` and the next two tiny
+  calls answered `429`. The check runs at the **start** of a request against
+  usage already reported, so the request that crosses the ceiling succeeds and
+  its successor is refused. The response is **18 bytes of `text/plain`
+  `Too Many Requests`**, ~0.1 s, with **no** `ratelimit-*` header and **no**
+  `Retry-After`: nothing tells the client when to come back. ~105 s of silence
+  cleared it; ~50 s did not; a tight retry loop just produced more 429s. The
+  count is aggregated **per subscription and model, not per key** — a second
+  metered key was already refused while the first key's minute was open. It is
   unusable for load.
+- Which subscription applies is the one **named when the key is minted**, not the
+  highest-`priority` one: a `maas-metered` key was enforced while
+  `maas-unlimited` (`priority: 20`) also covered the same identity. The earlier
+  reading that priority decides was never tested and is now refuted.
 - If staging gets several regular testers, that justifies per-consumer keys and
   subscriptions. It is a provisioning change, not an application change.
 

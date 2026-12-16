@@ -121,7 +121,7 @@ it.
 | `401` | **0 bytes**, ~0.1 s | not authenticated. Identical for a missing key, an expired key and a forged one — `www-authenticate: … realm="api-keys"` and `… realm="openshift-identities"`, `x-ext-auth-reason: Authentication required` | measured here |
 | `403` | JSON | authenticated, but your subscription or policy does not cover that model | documented in the lab, not reproduced here |
 | `404` `NR` `route_not_found` | 0 bytes, ~10–25 ms | no HTTPRoute matched: wrong path, or `X-Gateway-Model-Name` missing/unrecognised | measured here |
-| `429` | JSON | the shared 1M tokens/hour ceiling is spent | documented, not measured |
+| `429` | **18 bytes**, `Too Many Requests` + newline, `content-type: text/plain`, ~0.1 s | the token limit of the subscription **your key names** is spent. No `ratelimit-*` headers, no `Retry-After`, nothing to tell you the window | measured here, on a `maas-metered` key |
 | `500`, 23 bytes `Internal Server Error.` | plain text | the **auth hop** failed, not the model. Same shape as a deliberate Authorino outage | measured here (a mint attempt) and in `agma-spike` |
 
 The `404` row is the one that wastes afternoons. Calling
@@ -169,23 +169,43 @@ which looks exactly like a dead deployment.
 - **The key expires in ~90 days.** Minted 2026-12-16, `expiresAt`
   2027-03-16. An expired key looks exactly like a forged one: `401`, 0 bytes,
   so a working stack goes quiet on a date nobody wrote down.
+- **`429` is checked at the start of a request, against usage already
+  reported.** So the request that crosses the ceiling **succeeds**, and the
+  next one is refused — even a tiny one. Measured: one `max_tokens: 150` call
+  answered `200`, then two `max_tokens: 8` calls answered `429` in a row. With
+  ~40-token requests the same rule gives `200, 200, 200, 429` on the fourth.
+- **Do not retry a `429` in a loop.** There is no `Retry-After` and no
+  `ratelimit-*` header to read. In the measurement, ~50 s of silence was not
+  enough and ~105 s was; hammering it produced `429` after `429`. Sleep longer
+  than the window, not shorter.
+- **A metered key is the safe way to see a `429`.** 120 tokens/minute is spent
+  in one large request, and it leaves the shared 1M/hour budget alone. That is
+  what the shape above was measured with.
 
 ## Shared, and not yours alone
 
 Both `MaaSSubscription`s are owned by `system:authenticated`, so any
-authenticated caller is eligible, and `maas-unlimited` (1,000,000 tokens/hour,
-priority 20) wins over `maas-metered` (120 tokens/minute, priority 10). That
-means:
+authenticated caller is eligible. Which one applies is decided by the
+`subscription` you name when you mint the key — **not** by `priority`. Measured
+here: a key minted with `"subscription":"maas-metered"` was refused at 120
+tokens/minute while `maas-unlimited` (1,000,000 tokens/hour, `priority: 20`)
+also covered the same identity. `mint-key.sh` defaults to `maas-unlimited`, so:
 
-- **You share one ceiling with the demo**: the demo's canary runs six requests
-  every 30 minutes, and the demo recording draws on the same budget.
+- **A default key shares one ceiling with the demo**: the demo's canary runs six
+  requests every 30 minutes, and the demo recording draws on the same budget.
 - **Functional testing is fine; load testing is not.** 1M tokens/hour is roughly
   2.1 requests/second of demo-sized traffic. A burst test can `429` a recording
   that is happening at the same time.
-- Isolation here is **quota-only**. `MaaSAuthPolicy/maas-demo-access` is also
-  granted to `system:authenticated`, so every authenticated user can call both
-  models. A dedicated subscription for a factory group is the real fix and it is
-  a live change to `models-as-a-service`, deliberately not made in this pass.
+- **A metered key is the exception, and a useful one.** 120 tokens/minute, spent
+  by a single large request, and it never touches the hourly budget. Use it to
+  exercise failure paths. The limit is aggregated per subscription and model
+  across keys — a second metered key was already `429` while the first key's
+  minute was open, so two keys do not buy 2×120.
+- Isolation here is **quota-only**, and it follows the key's subscription rather
+  than the caller. `MaaSAuthPolicy/maas-demo-access` is granted to
+  `system:authenticated`, so every authenticated user can call both models. A
+  dedicated subscription for a factory group is the real fix and it is a live
+  change to `models-as-a-service`, deliberately not made in this pass.
 
 ## Boundaries
 
@@ -242,5 +262,6 @@ proof that the plumbing works, not that a factory user's key works.
 | Praxis does not log the credential it injects | verified — `grep -c Bearer` over the praxis log is `0` |
 | `MaaS` key API: mint `201`, delete `200`/`404`, no list endpoint, `/v1/subscriptions` `200` | verified — all four states observed |
 | A factory user's own key works end to end | **not verified** — no such account exists yet; see the warning |
-| `403` and `429` shapes | **not verified here**; carried over from lab notes |
+| `429` shape, and that it is the key's subscription that is enforced | verified — `18` bytes, `text/plain`, no rate-limit headers; a `maas-metered` key refused at 120 tokens/min while `maas-unlimited` covered the same identity; ~40-token requests gave `200, 200, 200, 429` |
+| `403` shape | **not verified here**; carried over from lab notes |
 | Alerts reaching a human | **not verified, and not expected** — see "Deliberately absent" |
