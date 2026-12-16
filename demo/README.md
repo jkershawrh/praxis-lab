@@ -175,9 +175,11 @@ Three things worth knowing before quoting those numbers: the `SIMPLE` label
 describes the prompt, not the latency — it is still the *slow* branch; the CPU
 curve is not monotonic (64 concurrent outran 32, unexplained, probably node
 noise); and after ~80 s idle the gateway can return `500` on a fraction of the
-first burst (measured 9/16 once, 5/20 later, 0/20 on a repeat of the same probe),
-which comes from Kuadrant's WASM shim inside the gateway Envoy failing its gRPC
-call — not the model, and not load. Details in `SCALE-TESTS.md`, trap 1.
+first burst (measured 9/16 once, 5/20 later, then 0/20 and 0/64 on
+deliberate attempts to reproduce, including one 16-wide burst after 28 minutes
+idle), which comes from Kuadrant's WASM shim inside the gateway Envoy failing its
+gRPC call — not the model, and not load. It has not reproduced since `13:51Z` on
+2026-12-16. Details in `SCALE-TESTS.md`, trap 1.
 
 ## Running it
 

@@ -48,7 +48,7 @@ and the root `README.md` are the ones kept current.
    As of 2026-12-16 it is **no longer an unknown emitter or an unknown hop**. The
    gateway access log and response bytes place it in
    Kuadrant's WASM shim inside the MaaS gateway Envoy (`gRPC status code is not
-   OK`, `thread=16`), which returns a **local** 500 — `response_code_details`
+   OK`), which returns a **local** 500 — `response_code_details`
    empty, body exactly 23 bytes (`Internal Server Error.`), the upstream model
    never answers. An earlier version of this row named
    `kuadrant-operator-wasm…:8082` as the failing hop; **that was wrong** — `:8082`
@@ -67,15 +67,19 @@ and the root `README.md` are the ones kept current.
    hop**, and the loose end is that `deny` should have produced a 403, not a 500.
    Rates: **5 in 20** at 105 s
    gaps (2026-12-16), **1 in 13** at ~105 s (2026-12-14), **0 in 14** at 20 s
-   (2026-12-14), and **0 in 20** at 105 s on a repeat of the same probe 35 minutes
-   later with the CronJob running — real, intermittent, and needing roughly 80 s or
-   more of quiet.
+   (2026-12-14), **0 in 20** at 105 s on a repeat of the same probe 35 minutes
+   later with the CronJob running, and **0 in 64** in four 16-wide concurrency
+   bursts — one of them after 28 minutes of quiet, the rest 105 s apart. Real,
+   intermittent, last seen `13:51Z` on 2026-12-16, and not reproducible on demand.
    Ruled out rather than assumed: the model (the emitter is before it); stale
    client TCP (all 54 requests in the 75-minute capture, 200s and 500s alike, rode
    a single connection); and the `ext_proc` / `payload-pre-processing` hop (its
    EnvoyFilter
    sets `failure_mode_allow: true`, so it cannot fail closed — the old explanation
-   is now refuted by configuration, not merely unsupported). The **trigger** is
+   is now refuted by configuration, not merely unsupported), and — in the burst run
+   — both concurrency and worker selection: 16 requests in flight span the gateway's
+   two workers (`server.concurrency: 2`), and a per-worker fault would have failed
+   roughly half of each burst. None failed. The **trigger** is
    still unknown: idleness alone is not deterministic, and with the Authorino CR on
    `spec.metrics: {}` there is no per-request counter to read, so *why* the auth call
    broke cannot be checked from outside. (`spec.metrics.deep` would add one; not

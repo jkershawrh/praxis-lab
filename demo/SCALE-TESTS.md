@@ -357,6 +357,11 @@ into a measurement, and neither is reachable today.
    running). Same conditions, opposite results 35 minutes apart: that spread is the
    finding, not a number to average.
 
+   Then **0 in 64** when it was deliberately attacked: four bursts of 16 concurrent
+   requests, one fired after 28 minutes of quiet and the rest 105 s apart (trap 1
+   below has the run). Every failure observed on 2026-12-16 sits inside one 18-minute
+   window, `13:33:25`–`13:51:03`; the 85 minutes of probing since are clean.
+
    **Where it comes from (measured 2026-12-16).** The 500 is produced *inside the
    MaaS gateway's Envoy*, by Kuadrant's WASM shim, before the model is ever asked:
 
@@ -428,15 +433,25 @@ into a measurement, and neither is reachable today.
 
    What remains unexplained is narrow and is *not* the hop: `failureMode: deny`
    should turn an auth failure into a denial (403), and this is a 500 with a
-   23-byte body. All five errors report `thread=16`, the only worker that logged any
-   wasm line.
+   23-byte body.
+
+   **Correction (2026-12-16, after reading the admin port): `thread=16` does not
+   identify a worker.** All five errors end in `thread=16`, and an earlier version
+   of this note read that as "the only worker that logged wasm". The gateway Envoy
+   reports `server.concurrency: 2` — two worker threads — so 16 is not a worker
+   index at all; it is the wasm runtime's own thread id, constant across calls.
+   Worse for the old reading: the shim logs *only* on error, so there is no baseline
+   of thread ids for successful requests to compare against. The repeated value is
+   therefore not evidence that one worker was involved, and the per-worker
+   hypothesis loses its only supporting observation.
 
    **It is not a stale client connection.** The gateway access log carries the
    client's source port, and **every POST in the 75-minute capture — 54 of them,
    49 × `200` and 5 × `500`, across both probe runs and both CronJob bursts — rode
    a single TCP connection** (`10.128.0.94:46344` → `10.128.0.133:443`). A 200
-   arrives on that same 4-tuple seconds after a 500. Whatever goes stale is
-   per-worker state inside Envoy, not the socket Praxis holds open.
+   arrives on that same 4-tuple seconds after a 500. So the failure is not the
+   socket Praxis holds open; whether it is per-worker state inside Envoy is now an
+   open question rather than an assumption.
 
    **Refuted by configuration: the `ext_proc` hop.** The old explanation was a
    stale gRPC connection to `payload-pre-processing`. The `payload-processing`
@@ -448,8 +463,9 @@ into a measurement, and neither is reachable today.
 
    **What is still unknown: the trigger, and why a 500.** Idleness alone is not
    deterministic — with the CronJob suspended, eight consecutive 105 s-gap requests
-   after `13:52:48` all returned 200, and the 20-request run 2 that followed
-   (`14:10`–`14:43`, CronJob re-enabled) returned **0 failures**. The auth side is
+   after `13:52:48` all returned 200, the 20-request run 2 that followed
+   (`14:10`–`14:43`, CronJob re-enabled) returned **0 failures**, and the 64-request
+   burst run returned **0**. The auth side is
    not observable *as configured*: the Authorino CR has `spec.metrics: {}`, which
    exposes controller-runtime families only — no per-request counter, no gRPC
    listener rate. So whether it saw the call, and *how* it failed, cannot be read
@@ -464,13 +480,51 @@ into a measurement, and neither is reachable today.
    Raw material, verbatim, including what it does *not* establish:
    `install/overlays/rhgaudi3s2/evidence/2026-12-16-idle-500.md`.
 
-   The discriminating test, **not yet run**: after a quiet period, send a small
-   concurrent burst rather than one request at a time. Praxis speaks HTTP/1.1
-   upstream (the gateway logs `"POST … HTTP/1.1"`), so N requests in flight need N
-   connections and therefore spread across Envoy workers. Failures and successes
-   interleaved *within one burst* would mean per-worker channel state; a burst that
-   fails as a whole would point at Authorino's side rather than the worker. Neither
-   result is known today.
+   **The shim has its own counters, and they are readable.** The gateway's admin
+   port (15000, inside the `istio-proxy` container — no `curl` there, use bash
+   `/dev/tcp`) exposes the wasm plugin's statistics:
+
+   ```
+   wasm.kuadrant-wasm-shim.vm_reload: 0          wasmcustom.kuadrant.allowed: 5151
+   wasm.kuadrant-wasm-shim.vm_reload_failure: 0   wasmcustom.kuadrant.denied: 142
+   wasm.kuadrant-wasm-shim.vm_reload_backoff: 0   wasmcustom.kuadrant.errors: 114
+   wasm.envoy.wasm.runtime.v8.active: 4           wasmcustom.kuadrant.hits: 5090
+   wasm.envoy.wasm.runtime.v8.created: 18         wasmcustom.kuadrant.misses: 61
+   ```
+
+   Two useful consequences. `vm_reload: 0` with `vm_reload_failure: 0` over a
+   4d20h-old pod is the strongest statement yet that the module download from
+   `:8082` never failed or restarted — the `:8082` theory is now refuted by a
+   counter as well as by configuration. And `wasmcustom.kuadrant.errors` is a
+   cumulative count of the shim's own failures, so the *lifetime* error rate is
+   readable without a log tail: 114 against 5151 allowed ≈ 2.2% of requests since
+   the pod started. It does not say which hop failed (there is no per-service
+   breakdown), so it complements the Limitador ledger rather than replacing it.
+   Note also that these counters are **not** in `cluster.*`: the three
+   EnvoyFilter-injected clusters emit no stats at all in this configuration.
+
+   **The burst discriminator, run — 0 failures in 64.** Four bursts of 16 concurrent
+   POSTs, no warm-up and no retry, CPU prompt so the result never depends on a free
+   accelerator card. Burst 1 came after 28 minutes with no request-path traffic;
+   bursts 2–4 were 105 s apart, run 1's gap. Praxis speaks HTTP/1.1 upstream, so 16
+   in flight need 16 connections, and with `server.concurrency: 2` those span both
+   workers. Result: **64 × `200`, zero `500`**, `wasmcustom.kuadrant.errors`
+   unchanged at 114, `allowed` and `hits` up by exactly 16 per burst.
+
+   The connection structure is the informative part. All 64 requests rode the **same
+   16 client source ports** — every connection survived each 105 s gap — and
+   `10.128.0.94:46344`, the one 4-tuple that carried all 54 POSTs of runs 1 and 2,
+   appears once per burst and returned 200 each time, including the burst after 28
+   minutes idle. So stale-pooled-connection reuse at 16× run 1's gap, and both
+   workers at once, both came up clean.
+
+   That retires concurrency and worker selection as *sufficient* triggers: a
+   per-worker fault would have failed roughly half a burst, and the whole-burst
+   failure that would have implicated Authorino did not occur either. The trigger
+   remains unknown. What the failure timestamps do show is that all five sit inside
+   one 18-minute window (`13:33:25`–`13:51:03`), which reads like a transient
+   condition rather than a property of a request — an inference, not a measurement.
+   Total for the day: **118 POSTs through this gateway, 5 × `500`.**
 
 2. **Quota, not capacity.** 1M tokens/hour ≈ 2.5–3 minutes at 38–50 rps. A 429 in a
    long run is the subscription, not the stack.
@@ -515,9 +569,9 @@ into a measurement, and neither is reachable today.
   per-route `authorized_calls` while all 15 successes did. The **trigger is not
   known**, and the 500 itself does not match the configured `deny` behaviour. It
   reproduces (1 in 13 and 5 in 20 at ~105 s idle, 0 in 14 at 20 s, 0 in 20 on the
-  repeat) and it is not the model, not the client's TCP connection, and not the
-  `ext_proc` hop. It is also not deterministic: eight consecutive idle-gap requests
-  in the same run were clean.
+  repeat, 0 in 64 in 16-wide bursts) and it is not the model, not the client's TCP
+  connection, not the `ext_proc` hop, and not worker selection. It is also not
+  deterministic: eight consecutive idle-gap requests in the same run were clean.
 - Numbers measured from a pod, not through the demo console's Route. Re-measure
   through whatever path the demo actually uses — especially the 0.9 s single
   request, which is the figure the video would show.
