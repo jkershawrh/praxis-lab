@@ -131,7 +131,10 @@ demo/install/access/make-kubeconfig.sh demo-operator-jkershaw --by-ip && oc whoa
 
 - **A bearer token on disk is still a credential.** Mode 600 and a short life are
   the mitigation, not a solution. Real answer is OIDC or an `htpasswd` identity
-  per person; that is a cluster configuration change, not a demo one.
+  per person; that is a cluster configuration change, not a demo one. **Executed
+  2026-12-16** — see "Stage 1" below. It removes the password-in-chat problem but
+  *not* the 24-hour token, which is a property of the OpenShift OAuth server, not
+  of the kubeconfig.
 - **Nothing rotates automatically.** If a token is minted for 168 h, nothing
   renews it at 167 h. What does work, verified on 2026-12-13: re-running the
   script under the ServiceAccount's *own* kubeconfig mints a fresh token, because
@@ -224,5 +227,128 @@ failed in a way that looked like something else:
 After the fixes, the script was run twice against the live cluster: the second run
 took the backup path, and a kubeconfig it wrote successfully minted its own next
 token. Both are the behaviours Step 3 describes.
+
+## Stage 1: an identity provider, executed 2026-12-16
+
+Until today the only way into this cluster was `kube:admin`, whose token lives 24
+hours and whose password therefore had to be carried by hand from the console to
+whatever shell was doing the work. That is the whole reason the lab went
+unobserved for two days: the credential expired and nothing could renew it.
+
+The fix is an `htpasswd` identity provider **alongside** `kubeadmin`. `kubeadmin`
+is a built-in and is not an entry in `spec.identityProviders`, so adding a
+provider cannot lock anyone out.
+
+State before the change, all verified rather than assumed:
+
+| Check | Result |
+|---|---|
+| `oauth/cluster .spec.identityProviders` | empty — no provider at all |
+| `user jkershaw` | does not exist |
+| `group praxis-demo-operators` | **does not exist** (see finding 1) |
+| `openshift-config/secret htpasswd-secret` | absent |
+| `/usr/sbin/htpasswd` | present (bcrypt available) |
+| `clusteroperator authentication` | Available `True` since 2026-12-15T23:46Z |
+
+```sh
+# password to a mode-600 file outside the repository; never printed, never committed
+openssl rand -base64 18 | tr -d '\n' > ~/.rhgaudi3s2-jkershaw.pw && chmod 600 ~/.rhgaudi3s2-jkershaw.pw
+htpasswd -c -B -b /tmp/htpasswd.build jkershaw "$(cat ~/.rhgaudi3s2-jkershaw.pw)"
+oc create secret generic htpasswd-secret --from-file=htpasswd=/tmp/htpasswd.build -n openshift-config
+oc patch oauth cluster --type=merge -p '{"spec":{"identityProviders":[
+  {"name":"htpasswd","mappingMethod":"claim","type":"HTPasswd",
+   "htpasswd":{"fileData":{"name":"htpasswd-secret"}}}]}}'
+```
+
+`mappingMethod: claim` is the right default here: the first login claims the
+`jkershaw` user object, and no other identity can afterwards.
+
+**The blip was smaller than planned.** Patch applied `13:24:11Z`; the operator was
+Available `True` / Progressing `False` by `13:24:49Z` — 38 seconds, not the 1–3
+minutes I budgeted. `/healthz` answered `ok` on every poll in between, from this
+client. Nothing restarted: models, `praxis-single`, and the CronJob kept running.
+
+Verification, under the new identity:
+
+```sh
+oc login --insecure-skip-tls-verify --server=https://192.168.1.86:6443 -u jkershaw -p "$(cat ~/.rhgaudi3s2-jkershaw.pw)"
+oc whoami                       # jkershaw
+oc adm groups new praxis-demo-operators jkershaw
+```
+
+The `--insecure-skip-tls-verify` above is only for the login handshake against the
+IP. The retained file is then rebuilt strict — by IP, `tls-server-name` set to the
+real API hostname, cluster CA pinned, no insecure flag:
+
+```sh
+oc config view --minify -o jsonpath='{.clusters[0].cluster.server} {.clusters[0].cluster.tls-server-name} {.clusters[0].cluster.insecure-skip-tls-verify}'
+# https://192.168.1.86:6443  api.rhgaudi3s2.fm2aihpcsed.com   (no insecure)
+oc whoami                       # jkershaw
+oc get pods -n agma-spike       # 8 pods
+```
+
+`can-i` under `jkershaw` matches the ServiceAccount matrix above, checked item by
+item: `yes` for everything in `agma-spike` including `pods/exec`, `yes` for read
+in `ai-models` and `redhat-ai-gateway-infra`, `no` for `pods/exec` in `ai-models`,
+`no` for `secrets -n openshift-config`, `no` for `patch namespaces`, `no` for `* *`.
+
+Then the whole path end to end, as `jkershaw` rather than an admin:
+
+```sh
+demo/install/access/make-kubeconfig.sh demo-operator-jkershaw --by-ip --duration 2h
+# expires: 2026-12-16 15:26 UTC
+oc -n agma-spike create job --from=cronjob/praxis-e2e manual-132648
+# Complete 1/1
+# OK: 5 of 5 routed as configured
+```
+
+All five 200s: SIMPLE→`qwen25-3b-maas` in 1.20 s, MEDIUM/COMPLEX/REASONING/VAGUE
+→`granite-31-8b-maas` in 0.28–0.36 s.
+
+### Two things the run found
+
+**1. The group was configuration that never applied.** `rbac.yaml` has bound
+`praxis-demo-operators` in three namespaces since 2026-12-11, and the group object
+it names did not exist. `kubectl`/`oc` accept a RoleBinding to a non-existent
+group silently — the binding is stored, matches nobody, and reports nothing. The
+demo therefore only ever ran as ServiceAccounts, which is why this went unnoticed:
+the SA path worked and nobody looked at the group path. Anything else in the repo
+that grants to a group is worth the same check.
+
+**2. Group membership is fixed at token issuance.** The first `oc login` was taken
+*before* the group was created. Under it, every `can-i` was `no`, including
+`list pods` in `agma-spike`, even though a fresh binding existed — while
+`--as=jkershaw --as-group=praxis-demo-operators` correctly answered `yes`, proving
+the binding itself was right. Logging in again fixed it with no other change. So:
+after an RBAC or group change, re-login before concluding the grant is broken.
+
+### What Stage 1 did *not* buy
+
+**The token is still 24 hours.** I predicted an acceptance test of "a login still
+valid after 30 hours" and it does not pass. The login writes a single `token` key
+— no `refresh-token` — because OpenShift's OAuth server issues 24-hour access
+tokens and no refresh token; the 30-day object is the authorization grant, which
+`oc` does not use on your behalf. `spec.tokenConfig` is empty, so the cluster
+default applies.
+
+What actually changed is smaller and worth stating plainly: **renewal is now one
+command against a password that does not expire**, with no console, no
+`kube:admin`, and no credential passing through a chat window. That is what makes
+the check repeatable. A 30-day session would need
+`spec.tokenConfig.accessTokenMaxAgeSeconds`, which is a cluster-wide policy change
+and has not been made.
+
+### Rollback
+
+Additive, so it reverses cleanly and `kube:admin` never stopped working:
+
+```sh
+oc patch oauth cluster --type=json -p '[{"op":"remove","path":"/spec/identityProviders"}]'
+oc delete secret htpasswd-secret -n openshift-config
+```
+
+The user objects, the invented groups and the ServiceAccounts stay; only the way
+in disappears.
+
 
 
