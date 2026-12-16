@@ -9,6 +9,13 @@ This is a **dev environment**, and the last section says exactly which parts of
 it have been exercised and which have not. Read that table before filing a bug
 against this bundle.
 
+> **The key in this namespace is not yours yet.** `secret/maas-api-key` in
+> `qs-factory` currently holds a key minted by `kube:admin`, left there while
+> proving the path. Every measurement below was produced under that identity.
+> Before anyone else uses this environment, delete the secret and mint your own
+> key (step 1 and 2 under "Getting in"). Leaving it is the same mistake as
+> sharing a password, with better logging.
+
 ## The path, as it actually is
 
 ```
@@ -110,12 +117,12 @@ it.
 
 | Response | Body | Means | Source |
 |---|---|---|---|
-| `200` + chat completion | JSON | the whole path worked | measured in `agma-spike`, **not yet here** (no key has been minted for this namespace) |
+| `200` + chat completion | JSON | the whole path worked | measured here: 9 of 9 over three prompts, `SIMPLE` → `qwen25-3b-maas`, `MEDIUM` and `COMPLEX` → `granite-31-8b-maas` |
 | `401` | **0 bytes**, ~0.1 s | not authenticated. Identical for a missing key, an expired key and a forged one — `www-authenticate: … realm="api-keys"` and `… realm="openshift-identities"`, `x-ext-auth-reason: Authentication required` | measured here |
 | `403` | JSON | authenticated, but your subscription or policy does not cover that model | documented in the lab, not reproduced here |
 | `404` `NR` `route_not_found` | 0 bytes, ~10–25 ms | no HTTPRoute matched: wrong path, or `X-Gateway-Model-Name` missing/unrecognised | measured here |
 | `429` | JSON | the shared 1M tokens/hour ceiling is spent | documented, not measured |
-| `500`, 23 bytes `Internal Server Error.` | plain text | the **auth hop** failed, not the model. Same shape as a deliberate Authorino outage | measured in `agma-spike` |
+| `500`, 23 bytes `Internal Server Error.` | plain text | the **auth hop** failed, not the model. Same shape as a deliberate Authorino outage | measured here (a mint attempt) and in `agma-spike` |
 
 The `404` row is the one that wastes afternoons. Calling
 `https://…/v1/chat/completions` yourself only matches the route when the
@@ -140,12 +147,28 @@ which looks exactly like a dead deployment.
   gateway hangs for the full client timeout; only 443 answers.
 - **Identical prompts get cached labels** (`LLM_D_SC_CACHE=exact`). Do not
   assert that repeating a prompt produces a different classification.
-- **Do not assert latency or throughput.** Measured on this cluster: 1.93–2.75 s
-  per completion on the CPU branch, 0.17–0.31 s on the accelerator branch, and
-  the first request after a quiet period has returned a 500. A screenshot with a
-  timer in it will eventually be wrong.
+- **Do not assert latency or throughput.** Measured on this cluster from this
+  namespace: 0.75–0.83 s per demo-sized completion on the CPU branch (1.93–2.75 s
+  for the demo's five-prompt script, which sends longer prompts), 0.22–0.38 s on
+  the accelerator branch, and the first request after a quiet period has returned
+  a 500. A screenshot with a timer in it will eventually be wrong.
 - **A 500 after idleness is retryable, not a bug in your test.** Call once,
   ignore the result, then measure.
+- **Minting a key hits the same 500.** One mint attempt in this namespace
+  answered `500` with the 23-byte auth-hop body; the next attempt answered
+  `201`. Retry rather than re-reading your token.
+- **Record the `id` and `expiresAt` when you mint.** `POST /v1/api-keys` prints
+  the key once and there is no endpoint that lists your keys: `GET
+  /v1/api-keys` and `/v1/api-keys/` both answer `404`. Delete is
+  `DELETE /v1/api-keys/<id>`, and the `id` is the only handle you get.
+- **Do not assert the status of `DELETE`.** Observed here: two deletes answered
+  `200` and one key whose `id` came straight out of a `201` body answered `404`,
+  twice. Repeat deletions of an already-deleted key also answer `404`, so `404`
+  proves nothing about whether a key is gone. Deleting keys did not invalidate
+  the tenant key that was still in use (verified: `200` afterwards).
+- **The key expires in ~90 days.** Minted 2026-12-16, `expiresAt`
+  2027-03-16. An expired key looks exactly like a forged one: `401`, 0 bytes,
+  so a working stack goes quiet on a date nobody wrote down.
 
 ## Shared, and not yours alone
 
@@ -180,7 +203,7 @@ means:
 | Missing | Consequence |
 |---|---|
 | `Route`, learner UI | reach the gateway with `oc port-forward` only |
-| Alerting | `AlertmanagerConfig` is scoped to `agma-spike`, so **nothing in this namespace alerts anyone**. A failing stack looks the same as a quiet one. |
+| Alerting | nothing here alerts anyone. There is no `AlertmanagerConfig`, no receiver and no rule in this namespace, so a failing stack looks the same as a quiet one. The user-workload `Alertmanager` *would* select an `AlertmanagerConfig` placed here (its namespace selector is `openshift.io/user-monitoring NotIn [false]`), but there is nothing to send to and no rule worth sending — the demo's two rules key off its own `CronJob`, which this overlay deletes. What it takes is an `AlertmanagerConfig` with a receiver you own, a `PodMonitor` for `:metrics` behind the `openshift.io/user-monitoring: "true"` label, and rules about *this* stack. |
 | `NetworkPolicy` | every pod here can reach every pod anywhere; this namespace is not a security boundary |
 | `ResourceQuota` / `LimitRange` | one runaway replica can take node capacity; requests are 100m/128Mi (Praxis) and 50m/128Mi (shim), so keep replicas at 1 |
 | Own MaaS subscription | shared ceiling, see above |
@@ -200,8 +223,9 @@ with a ~90-day lifetime; if that matters, delete it through the MaaS API.
 
 ## Verified, and not
 
-Everything below was done against this cluster on 2026-12-16. Nothing here was
-applied with a real key, so the `200` path is the one claim still open.
+Everything below was done against this cluster on 2026-12-16. The `200` path was
+proven with a key minted by `kube:admin` — see the warning at the top: it is a
+proof that the plumbing works, not that a factory user's key works.
 
 | Claim | State |
 |---|---|
@@ -212,7 +236,11 @@ applied with a real key, so the `200` path is the one claim still open.
 | Gateway TLS verifies against `openshift-service-ca.crt`; `CN=maas-default-gateway-…`, service-serving signer | verified — probe pod |
 | Unauthenticated call with a real model id → `401`, 0 bytes | verified |
 | Unrecognised model id → `404 NR`, 0 bytes | verified |
-| `mint-key.sh` plumbing (stdin token, CA mount, 443, gateway reachable) | verified up to the answer: a forged token returns `401` |
-| Minting returns `201` for a real token, and the stack then answers `200` | **not verified** — needs a factory key |
+| `mint-key.sh` plumbing (stdin token, CA mount, 443, gateway reachable) | verified — a real token mints `201`, 307-byte body, `expiresAt` +90 days |
+| The classic scope: the gateway log shows `praxis-single.qs-factory.svc:8080` as the client and the two `kserve-workload-svc` backends as upstream, `via_upstream`, `200` | verified |
+| Both branches route as documented, 9 of 9 requests | verified — `SIMPLE` → `qwen25-3b-maas` (0.75–0.83 s), `MEDIUM`/`COMPLEX` → `granite-31-8b-maas` (0.22–0.38 s) |
+| Praxis does not log the credential it injects | verified — `grep -c Bearer` over the praxis log is `0` |
+| `MaaS` key API: mint `201`, delete `200`/`404`, no list endpoint, `/v1/subscriptions` `200` | verified — all four states observed |
+| A factory user's own key works end to end | **not verified** — no such account exists yet; see the warning |
 | `403` and `429` shapes | **not verified here**; carried over from lab notes |
 | Alerts reaching a human | **not verified, and not expected** — see "Deliberately absent" |
