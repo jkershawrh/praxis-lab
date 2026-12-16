@@ -15,6 +15,15 @@ against this bundle.
 > Before anyone else uses this environment, delete the secret and mint your own
 > key (step 1 and 2 under "Getting in"). Leaving it is the same mistake as
 > sharing a password, with better logging.
+>
+> **Why no factory account exists yet.** Making this environment usable by
+> someone other than `kube:admin` needs an additive `HTPasswd` entry (an
+> `OAuth` provider change, ~38 s of authentication blip) plus a `RoleBinding`
+> for the group — the shape `ACCESS.md` calls "Stage 1". That was deferred by
+> decision on 2026-12-16, not overlooked: the account names are unknown, and a
+> password cannot be handed over through chat or through a file. Until it is
+> done, treat the key above as admin-provisioned and do not read any
+> measurement in this namespace as evidence about a non-admin caller.
 
 ## The path, as it actually is
 
@@ -261,7 +270,7 @@ proof that the plumbing works, not that a factory user's key works.
 | Both branches route as documented, 9 of 9 requests | verified — `SIMPLE` → `qwen25-3b-maas` (0.75–0.83 s), `MEDIUM`/`COMPLEX` → `granite-31-8b-maas` (0.22–0.38 s) |
 | Praxis does not log the credential it injects | verified — `grep -c Bearer` over the praxis log is `0` |
 | `MaaS` key API: mint `201`, delete `200`/`404`, no list endpoint, `/v1/subscriptions` `200` | verified — all four states observed |
-| A factory user's own key works end to end | **not verified** — no such account exists yet; see the warning |
+| A factory user's own key works end to end | **not verified** — no such account exists. Deferred by decision on 2026-12-16: the account names are unknown and a password cannot travel through chat or a file. See the warning |
 | `429` shape, and that it is the key's subscription that is enforced | verified — `18` bytes, `text/plain`, no rate-limit headers; a `maas-metered` key refused at 120 tokens/min while `maas-unlimited` covered the same identity; ~40-token requests gave `200, 200, 200, 429` |
 | `403` shape | **not verified here**; carried over from lab notes |
 | Alerts reaching a human | **not verified, and not expected** — see "Deliberately absent" |
