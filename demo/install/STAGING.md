@@ -33,34 +33,69 @@ and the root `README.md` are the ones kept current.
 | There is a non-admin way to run the demo, and it works | `access/make-kubeconfig.sh` minted a `demo-operator-jkershaw` token (2 h, JWT expiry decoded), and `oc create job --from=cronjob/praxis-e2e` under it returned `OK: 5 of 5 routed as configured` in 10 s |
 | That identity is narrower than `kube:admin` | `can-i` under the real token: create jobs in `agma-spike` **yes**; create projects **no**; patch namespaces **no**; `pods/exec` in `redhat-ai-gateway-infra` **no**; read `LLMInferenceService` in `ai-models` **yes** |
 | A person can log in without `kube:admin` | `HTPasswd` provider added 2026-12-16 alongside `kubeadmin`; `oc login -u jkershaw` → `jkershaw`, then under that identity `make-kubeconfig.sh` minted a new SA token and `oc create job --from=cronjob/praxis-e2e` returned `OK: 5 of 5`. 38 s authentication-operator blip, no pod restarts. See `ACCESS.md` "Stage 1" |
+| A session outlives a day | `spec.tokenConfig.accessTokenMaxAgeSeconds: 2592000` (30 days) on the **OAuth login token**, applied 2026-12-16; a token minted after it reports `expiresIn 2592000`. Takes effect through the `v4-0-config-system-cliconfig` ConfigMap, **~2 min lag, no rollout** — minting immediately makes it look broken. It does **not** apply to ServiceAccount tokens (`--duration` alone decides those; 9000 h was granted). Cost: a leaked login token lives a month |
 | The OpenShift version claim is settled | `oc get clusterversion` → `5.0.0`. The old `README.md` line said 4.36.5, which was never a version of this cluster; corrected, with the AI operator now pinned to what `oc get csv` reports |
 | Track 1 runs on this cluster, not just on Oberon | `docs/verification/track1.md`: `red` before, `solve.sh`, `green` 7/7, on 2026-12-14 with the pinned v0.3.0 digest; a caller-supplied auth header returned the mock response through the edge Route, and the gateway key is absent from the logs |
 | Failure modes are documented, with numbers | `../SCALE-TESTS.md` — including the ones that are unexplained |
 
 ## Open, in the order they will hurt
 
-1. **The idle-500 is unfixed.** Bare 500s on the first request after a quiet
-   period; the e2e script warms up for exactly this reason, so the scheduled
+1. **The idle-500 is located but not fixed.** Bare 500s on the first request after
+   a quiet period; the e2e script warms up for exactly this reason, so the scheduled
    check masks it rather than catching it: a real user's first request after a
    quiet period can still fail. Staging traffic is bursty by nature, so this
    will be reported as "the model is broken".
-   Re-measured 2026-12-14 from a fresh client pod, single requests: **1 failure
-   in 13** at ~100–110 s gaps, **0 in 14** at 20 s gaps, `http=500` with body
-   `Internal Server Error.` in 0.53 s. So it is real, it is intermittent, and it
-   needs roughly 80 s or more of quiet to appear. The root cause is **not**
-   identified: `praxis-single` logged 0 lines across a 10-minute window covering
-   a 500, so the earlier "stale gRPC to `payload-pre-processing`" explanation
-   cannot be supported by log evidence and is now recorded as an inference only.
+   As of 2026-12-16 it is **no longer an unknown emitter or an unknown hop**. The
+   gateway access log and response bytes place it in
+   Kuadrant's WASM shim inside the MaaS gateway Envoy (`gRPC status code is not
+   OK`, `thread=16`), which returns a **local** 500 — `response_code_details`
+   empty, body exactly 23 bytes (`Internal Server Error.`), the upstream model
+   never answers. An earlier version of this row named
+   `kuadrant-operator-wasm…:8082` as the failing hop; **that was wrong** — `:8082`
+   is only where Envoy downloads `plugin.wasm` at VM start (`failure_policy:
+   FAIL_RELOAD`), not a request-path service. The shim's own config has four
+   request-path services: `auth-service` → Authorino `:50051` at **200 ms**,
+   `deny`; the rate-limit check/report services → Limitador `:8081` at **100 ms**,
+   `allow` (a failure there passes the request through, so they cannot emit a
+   500). Envoy-side durations of the five failures were **204–232 ms**, against
+   251–1433 ms (median 922) for the successes in the same capture: a deadline
+   expiring just past the auth budget, not a refused connection (that returns in
+   single-digit ms). The timing is confirmed by a second, independent signal:
+   Limitador's per-route `authorized_calls` moved for **all 15 successes and none of
+   the five failures** in that run, live-checked as an exact ledger afterwards, so
+   the requests died before the rate-limit check. So the **auth RPC is the measured
+   hop**, and the loose end is that `deny` should have produced a 403, not a 500.
+   Rates: **5 in 20** at 105 s
+   gaps (2026-12-16), **1 in 13** at ~105 s (2026-12-14), **0 in 14** at 20 s
+   (2026-12-14), and **0 in 20** at 105 s on a repeat of the same probe 35 minutes
+   later with the CronJob running — real, intermittent, and needing roughly 80 s or
+   more of quiet.
+   Ruled out rather than assumed: the model (the emitter is before it); stale
+   client TCP (all 54 requests in the 75-minute capture, 200s and 500s alike, rode
+   a single connection); and the `ext_proc` / `payload-pre-processing` hop (its
+   EnvoyFilter
+   sets `failure_mode_allow: true`, so it cannot fail closed — the old explanation
+   is now refuted by configuration, not merely unsupported). The **trigger** is
+   still unknown: idleness alone is not deterministic, and Authorino exports no
+   per-request metric, so *why* the auth call broke cannot be checked from outside.
+   Full write-up:
+   `../SCALE-TESTS.md`, trap 1; raw logs and method:
+   `overlays/rhgaudi3s2/evidence/2026-12-16-idle-500.md`.
 2. **A firing alert reaches nobody.** The rules evaluate against real series and
    were seen firing, but there is no Alertmanager receiver, so the destination is
    the console's alert list. That is a monitoring-stack change, and it is the
    difference between "we would know" and "we would notice".
-3. **Access no longer goes through `kube:admin`, but the token still dies at 24 h.**
+3. **Access no longer goes through `kube:admin`, and the token now lives 30 days.**
    An additive `HTPasswd` provider now exists (`ACCESS.md`, "Stage 1"), so a
    session is `oc login -u jkershaw` against a password that does not expire:
-   no console, no `kube:admin`, nothing passed hand to hand. What did **not**
-   change is the 24-hour token — OpenShift issues those with no refresh token, so
-   nothing stays logged in overnight and nothing rotates itself. `kube:admin`
+   no console, no `kube:admin`, nothing passed hand to hand. The 24-hour token was
+   a separate, cluster-wide setting and is now **30 days** for the OAuth login
+   token (`spec.tokenConfig.accessTokenMaxAgeSeconds: 2592000`, verified: a token minted
+   after the change reports `expiresIn 2592000`; ServiceAccount tokens are **not**
+   affected). Two things to know: the change
+   applies through a ConfigMap with a **~2 minute lag and no rollout**, so minting a
+   token immediately after the patch makes it look broken; and a leaked token now
+   lives a month, which is the trade-off for not logging in daily. `kube:admin`
    also remains the only identity that can patch the Namespace. Separately, `edit`
    grants `pods/exec` **inside `agma-spike`** — confined to the demo's own pods,
    so it is acceptable, but the earlier claim of "no `pods/exec` anywhere" was
@@ -80,6 +115,17 @@ and the root `README.md` are the ones kept current.
 6. **One replica of everything, no PDBs.** Every model-template change is a short
    outage — see the rollout policy below.
 7. **The quota is shared by whoever holds the key.** Policy below.
+8. **Token accounting can fail open, silently.** The `payload-processing`
+   EnvoyFilter (the `ext_proc` hop that counts tokens) is configured with
+   `failure_mode_allow: true` and `message_timeout: 300s`. Read from the CR, not
+   observed: while that hop is unavailable, Envoy **allows the request through**
+   rather than returning an error. The consequence is that a served request may go
+   unbilled — the quota is not enforced and nothing says so. Verified as
+   configuration only; no instance of it has been caught, because this hop, like
+   the wasm shim, exposes no counter the demo can read. If billing integrity ever
+   matters, this needs `failure_mode_allow: false` plus an alert on the resulting
+   5xx, and the 300 s timeout is worth re-checking against the real tokenizer
+   latency.
 
 `/ready` still cannot see a misroute, and never will: it reports process and
 config health, not routing. The Job plus the alert close that window, and both
