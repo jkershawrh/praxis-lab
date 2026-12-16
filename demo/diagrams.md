@@ -89,7 +89,11 @@ benchmark.
 Authorino, the idle-500 dies: a 23-byte `Internal Server Error.` from inside
 Kuadrant's WASM shim, before the rate-limit check, 5 times in 118 requests on
 2026-12-16, never since. The diagram shows the auth hop because that is where
-the evidence puts it; it does not show *why*, because that is still unknown.
+the evidence puts it. The body of the response is not a second mystery: this
+*is* what `failureMode: deny` returns when the auth call fails — induced on
+purpose the same day, 6 of 6 requests, same 23 bytes, no upstream — so a 500
+here is fail-closed behaving as configured, not a stray error. What remains
+unknown is why the auth call sometimes fails on its own.
 
 ### 1.2 Outcomes: every branch one request can take
 
@@ -107,7 +111,8 @@ flowchart TD
     C -->|"label + score"| E["map label to publisher id [C]"]
     E --> F["body model and header overwritten<br/>client value cannot survive [M]"]
     F --> G{"MaaS admission"}
-    G -->|"no token, or a bad one"| G1["401 before any model [M]"]
+    G -->|"no token, or a bad one<br/>(auth service answering)"| G1["401 before any model [M]"]
+    G -.->|"auth service unreachable:<br/>deny applies to everyone"| G4["500, 23-byte body,<br/>even with no token [M]"]
     G -->|"key valid, subscription<br/>does not list this model"| G2["403 [M]"]
     G -->|"subscription quota spent"| G3["429 token rate limit [C]"]
     G -->|"admitted"| H{"route matches<br/>publishers/ns/models/name?"}
@@ -124,6 +129,11 @@ Two notes that the drawing cannot carry:
 - The 429 is configured and is the video's `admission-metered` beat, but the
   measured 2026-12-11 run in `README.md` records only 200s. Tagged `[C]` on
   purpose: do not quote a 429 as measured.
+- The dashed 500 branch is a different failure class, not a bigger 401. When the
+  auth service itself does not answer, `failureMode: deny` returns a **local 500**
+  with a 23-byte `Internal Server Error.` — and a caller with **no** token gets
+  that 500 rather than the 401. Measured 2026-12-16 by inducing an outage; see
+  `install/overlays/rhgaudi3s2/evidence/2026-12-16-authorino-deny.md`.
 
 ### 1.3 Praxis: request pipeline and its two other listeners
 
@@ -195,7 +205,7 @@ more than any single policy.
 flowchart TD
     R["request arrives on 443<br/>Host = gateway service name"] --> P1["ext_proc payload-pre-processing<br/>body model -> X-Gateway-Model-Name, verbatim [M]"]
     P1 --> P2{"Kuadrant WASM shim<br/>auth-service -> Authorino<br/>200 ms, failureMode deny [C]"}
-    P2 -->|"401 / 403"| X1["rejected before any model [M]"]
+    P2 -->|"denied: 401, or 403 on subscription scope [M]"| X1["rejected before any model [M]"]
     P2 -->|"ok: identity + subscription"| P3{"rate-limit check<br/>Limitador 100 ms, fail open [C]"}
     P3 -->|"over budget"| X2["429 [C]"]
     P3 -->|"under budget"| P4["router: route table keyed on<br/>publishers/ns/models/name [M]"]
@@ -203,13 +213,17 @@ flowchart TD
     P4 -->|"route found"| P5["upstream cluster to the<br/>LLMInferenceService endpoint"]
     P5 --> P6["response path:<br/>ext_proc payload-processing counts tokens [C]"]
     P6 --> P7["response to caller,<br/>usage included"]
-    P2 -.->|"idle-500 observed here:<br/>local 23-byte 500 [M]"| X4["500, upstream never answers [M]"]
+    P2 -.->|"auth call fails and deny applies:<br/>local 500, 23-byte body [M]"| X4["500, upstream never answers [M]"]
 ```
 
 The asymmetry is the design: auth **denies** on failure, rate-limit **allows**
 on failure, token accounting **allows** on failure. Two of the three fail open,
 and only one of those is a billing hole rather than a availability choice
-(`STAGING.md` item 8).
+(`STAGING.md` item 8). "Deny" here is fail-**closed**, and it renders as a
+`500`, not a `403`: with the auth call failing, the shim replies locally before
+any identity exists, so there is nothing to name in a 4xx. That is also why a
+caller with no credential gets a 500 during an auth outage, and why a 401-based
+alert cannot see this failure mode.
 
 ### 1.6 MaaS API: minting a key through the front door
 
@@ -557,7 +571,7 @@ flowchart TB
 
     GWCR --> ENV
     ENV --> HR
-    ENV -.->|"auth-service 200 ms"| AUTH
+    ENV -.->|"auth-service 200 ms, deny"| AUTH
     ENV -.->|"rate-limit 100 ms"| LIM
     ENV -.->|"ext_proc request"| PRE
     ENV -.->|"ext_proc response"| POST

@@ -493,9 +493,15 @@ turn the inferences above into measurements, and both come from the model's own
    `auth-service` hop, before it. Timing and the counter agree independently, which
    makes the hop measured rather than inferred.
 
-   What remains unexplained is narrow and is *not* the hop: `failureMode: deny`
-   should turn an auth failure into a denial (403), and this is a 500 with a
-   23-byte body.
+   What remains unexplained is narrow and is *not* the hop. `failureMode: deny`
+   does not turn an auth failure into a 403 — **it returns a local 500 with this
+   exact 23-byte body**, confirmed 2026-12-16 by inducing an auth outage (dropping
+   packets to Authorino so the 200 ms budget expires): 6 of 6 requests came back as
+   `500` + 23 bytes + empty `response_code_details` + no upstream, 203–216 ms, i.e.
+   the same fingerprint as the failures above. A real denial is a `401` with a
+   **0-byte** body in 8 ms, so the two shapes are distinct. See
+   `install/overlays/rhgaudi3s2/evidence/2026-12-16-authorino-deny.md`. The 500 was
+   never evidence against the auth hop, and nothing below needs to explain it.
 
    **Correction (2026-12-16, after reading the admin port): `thread=16` does not
    identify a worker.** All five errors end in `thread=16`, and an earlier version
@@ -523,7 +529,7 @@ turn the inferences above into measurements, and both come from the model's own
    stronger refutation than the on-record one ("Praxis logged 0 lines", which only
    showed Praxis was silent, and Praxis is merely the client).
 
-   **What is still unknown: the trigger, and why a 500.** Idleness alone is not
+   **What is still unknown: the trigger.** Idleness alone is not
    deterministic — with the CronJob suspended, eight consecutive 105 s-gap requests
    after `13:52:48` all returned 200, the 20-request run 2 that followed
    (`14:10`–`14:43`, CronJob re-enabled) returned **0 failures**, and the 64-request
@@ -533,8 +539,12 @@ turn the inferences above into measurements, and both come from the model's own
    listener rate. So whether it saw the call, and *how* it failed, cannot be read
    today. Authorino does support a `spec.metrics.deep` mode that adds per-request
    auth-server counters; it is **not enabled and not tested here**, so it is a
-   possible next step, not evidence. And `deny` should have yielded a 403; the 500
-   with a 23-byte body is not the response its own config describes.
+   possible next step, not evidence. **Why a 500 rather than a 403 is answered**
+   (2026-12-16, later the same day): `deny` *is* a local 500 — an induced auth
+   outage returned 6 of 6 as `500` + the same 23 bytes + no upstream, 203–216 ms,
+   while a genuine denial is a `401` with a 0-byte body in 8 ms. The shape objection
+   is retired; the trigger is not. Evidence:
+   `install/overlays/rhgaudi3s2/evidence/2026-12-16-authorino-deny.md`.
 
    Practical rules, unchanged: **always warm up and retry a 500 once**, and never
    read a bare 23-byte 500 as the model failing under load.
@@ -690,11 +700,13 @@ turn the inferences above into measurements, and both come from the model's own
   monotonic (64 beat 32). That inversion is unexplained, not a feature.
 - Memory remains bound to NUMA node 0 while threads span nodes 0–1. The remote-
   memory cost was not removed, only lived with.
-- The idle-500 **emitter and hop are identified** (Kuadrant's WASM shim on one
-  Envoy worker, failing the `auth-service` RPC to Authorino): ~205 ms against a
+- The idle-500 **emitter and hop are identified** (Kuadrant's WASM shim in the
+  gateway Envoy, failing the `auth-service` RPC to Authorino): ~205 ms against a
   200 ms budget, and the five failures produced **no** increment in Limitador's
-  per-route `authorized_calls` while all 15 successes did. The **trigger is not
-  known**, and the 500 itself does not match the configured `deny` behaviour. It
+  per-route `authorized_calls` while all 15 successes did. The 500 **is** what
+  `failureMode: deny` returns — confirmed 2026-12-16 by inducing the outage (6 of
+  6 requests, same 23-byte body, no upstream) — so it is fail-closed working, not
+  a misconfiguration. What is **not** known is the trigger. It
   reproduces (1 in 13 and 5 in 20 at ~105 s idle, 0 in 14 at 20 s, 0 in 20 on the
   repeat, 0 in 64 in 16-wide bursts) and it is not the model, not the client's TCP
   connection, not the `ext_proc` hop, and not worker selection. It is also not

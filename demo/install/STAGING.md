@@ -64,7 +64,16 @@ and the root `README.md` are the ones kept current.
    Limitador's per-route `authorized_calls` moved for **all 15 successes and none of
    the five failures** in that run, live-checked as an exact ledger afterwards, so
    the requests died before the rate-limit check. So the **auth RPC is the measured
-   hop**, and the loose end is that `deny` should have produced a 403, not a 500.
+   hop**. The old loose end — "`deny` should have produced a 403, not a 500" — is
+   **closed (2026-12-16, later the same day)**: `deny` returns a **local 500 with this
+   exact 23-byte body**, shown by inducing an auth outage (a one-shot NetworkPolicy
+   dropping packets to Authorino so the 200 ms budget expires). 6 of 6 requests came
+   back `500`, 23 bytes, empty `response_code_details`, no upstream host, 203–216 ms —
+   the same fingerprint as the five above. A real denial is a `401` with a 0-byte
+   body in 8 ms, so the two are distinguishable. Note the operational consequence:
+   during an auth outage a caller with **no** credential also gets a 500, not a 401,
+   so an alert keyed on 401 is blind to this failure mode. Evidence:
+   `overlays/rhgaudi3s2/evidence/2026-12-16-authorino-deny.md`.
    Rates: **5 in 20** at 105 s
    gaps (2026-12-16), **1 in 13** at ~105 s (2026-12-14), **0 in 14** at 20 s
    (2026-12-14), **0 in 20** at 105 s on a repeat of the same probe 35 minutes
