@@ -162,14 +162,17 @@ Two honest caveats:
   build exposes no env knob for it. It is a plausible reason the gain is 2.4×
   rather than ~4×, not a measured cause.
 
-### Replicas: why more of them would not have helped
+### Replicas of the CPU model: why more of them would not have helped
 
-This was the obvious answer and it was checked before tuning:
+This was the obvious answer for the CPU branch and it was checked before tuning.
+(For the accelerator branch the same question has a different answer: there was a
+free card and a second replica does help — see section 2.)
 
-- **It does not schedule.** The node has **1,854m of uncommitted CPU request**
-  (285,646m of 287,500m); a replica requests 8 cores, so it goes `Pending`.
-  Memory is not the constraint (44% requested). Raising a *limit* is free;
-  raising a *request* is not.
+- **It does not schedule.** The node had **1,854m of uncommitted CPU request**
+  (285,646m of 287,500m at the time); a CPU replica requests 8 cores, so it goes
+  `Pending`. Memory is not the constraint (44% requested). Raising a *limit* is
+  free; raising a *request* is not. As of 2026-12-16 the uncommitted figure is
+  ~3,300m with the accelerator pair running at 1 CPU each.
 - **It would not add cores even if it scheduled.** Under `auto` binding every
   replica selects NUMA index 0 and pins to the same 23 cores. The kubelet cannot
   differentiate them either: `cpuManagerPolicy` is unset (`none`), so no
@@ -196,11 +199,24 @@ Read that as **two bands, not two numbers**.
 
 - **Accelerator: ~50 rps at 128 concurrent**, and latency barely moves
   (p50 1.0–1.2 s). Earlier runs the same day gave 37.7 and 58.3 at the same
-  level, so the honest figure is **~38–58 rps**; ~50 is the centre.
+  level, so the honest figure for this harness is **~38–58 rps**. As the note
+  below explains, that is a *burst* rate, not a sustained one — the sustained
+  figure is 27–31 rps on one replica and ~41 on two (section 2).
 - **CPU: 12.6–14.2 rps at 64, and 7.8–23.3 at 128.** The 3× spread at 128 is
   not repeatable behaviour, it is the shared node: the same pod, same config,
   minutes apart. Quote the 64-concurrent band as the stable one, and the 128
   number only with its range.
+
+**These are burst rates, and that was not obvious until 2026-12-16.**
+`probe.sh` defaults `REQUESTS` to `CONCURRENCY`, so `probe.sh praxis 128 128 32`
+fires **one wave of 128** and divides 128 by the time the wave takes — the table's
+49–51 is literally 128 / ~2.6 s, and 58.3 is 128 / 2.2 s. That answers "how fast
+does one burst of 128 drain", which is not "how many requests per second this
+holds". Sustained at 128 concurrent, the same model on one replica delivered
+**30.5 rps** (2026-12-16, fixed 20-second run), a factor of ~1.7 lower: after the
+first wave the engine is 16 sequences at a time and everything else queues. Both
+numbers are correct; they measure different things. **Any sustained figure in this
+document comes from the fixed-duration harness**, not from `probe.sh`'s wave.
 
 **128 is where the measurement stopped, not where the stack stopped.** Two
 256-concurrent runs returned 27 and 5 rows, and the load generator
@@ -210,19 +226,22 @@ restarts. The client died; the models did not. So:
 - No 256-concurrent figure exists for either branch. Anything past 128 needs a
   fatter client pod (raise that deployment's limit, or run the harness from a
   dedicated pod).
-- The closest thing to a stack limit seen at 128: the accelerator was still
-  climbing, and the CPU pod was using ~24 of its 48 cores. Neither engine was
-  pinned to a wall.
+- The closest thing to a stack limit at 128: neither engine was pinned to a wall.
+  The CPU pod was using ~24 of its 48 cores, and the accelerator's *sustained*
+  rate was already flat at 27–31 rps from 16 concurrent onward, so the wall there
+  looks like the per-replica batch width (inferred) rather than the hardware — but
+  this table's rising numbers are the burst effect described above, not evidence
+  of spare capacity.
 
 ### The sustained ceiling is the quota, not the engines
 
 The 1M token/hour `maas-unlimited` allowance is the real long-run limit for both
 branches. At ~132 tokens per request (100 prompt + 32 completion) that is
 **~7,500 requests/hour ≈ 2.1 rps sustained for an hour**, for the pool as a
-whole. At the measured accelerator peak (~50 rps) the hour's tokens are gone in
-**about 2.5 minutes** — which is why the peak runs show no 429s (they are
-shorter than that) and why a long test would not behave like these numbers. See
-§7: a quota throttle looks exactly like a throughput wall.
+whole. At the measured accelerator sustained rate (~41 rps on two replicas) the
+hour's tokens are gone in **about 3 minutes** — which is why these runs show no
+429s (they are shorter than that) and why a long test would not behave like these
+numbers. See §7: a quota throttle looks exactly like a throughput wall.
 
 ## Where the bottleneck is
 
@@ -249,32 +268,69 @@ from 3.94 @16 to 2.62 @32 while max latency doubles. Widening the binding
 raises the whole curve ~2.4× (tuning section) and lets it reach 12–14 rps at 64
 concurrent, but does not change that shape.
 
-### 2. The accelerator is still climbing at 128 — the next ceiling is the 16-slot batch
+### 2. One accelerator replica holds 27–31 rps; two hold ~41
 
-Throughput rises 24.6 → 33.7 → 37.7 rps across 32/64/128 in one run and hit
-49–51 (58 in another) at 128, while latency stays flat at ~1–1.5 s mean.
-Nothing upstream is working hard (gateway proxy ~27 millicores, Praxis ~10
-millicores). The **~38–58 rps band at 128** is the widest honest statement; see
-"Peak" above for why 128 is where measurement stopped.
+Measured 2026-12-16 with the fixed-duration harness (20 s per run,
+`max_tokens=32`, raw TLS endpoint of the workload service, client wall clock).
+One replica, `requests.cpu: 4`, the 4-day-old pod:
 
-*Inference, not measurement:* at 128 concurrent with 1.5 s mean, average
-in-flight is ~73 requests against `--max-num-seqs=16`. The request time is
-therefore mostly **queue**, and the engine is running 16 sequences at a time.
-That makes `--max-num-seqs` the lever for more accelerator throughput — worth
-testing, not asserted.
+| concurrency | rps | mean | p95 |
+|---|---|---|---|
+| 16 | 27.35 | 0.57 s | 1.19 s |
+| 64 | 26.08 / 28.88 / 29.42 | 2.01–2.22 s | 2.71–2.99 s |
+| 128 | 30.51 | 3.53 s | 4.42 s |
+
+3082 requests, all `200`. Throughput stays inside 26–31 rps across an 8× rise in
+concurrency while mean latency rises 6.2× — the replica is **saturated from 16
+concurrent onward**, and everything past that is queueing. That is a different
+statement from the old "still climbing at 128": see the burst-rate note under
+"Peak".
+
+Two replicas, `requests.cpu: 1`, fresh pods:
+
+| concurrency | rps | mean | p95 |
+|---|---|---|---|
+| 16 | 25.10 | 0.62 s | 1.20 s |
+| 64 | 40.75 | 1.44 s | 2.93 s |
+| 128 | 41.43 / 41.49 | 2.64 s | 4.51–5.09 s |
+
+**~1.4× for 2× the capacity** — 1.36× at 128 concurrent against the 30.51 rps
+single-replica run, and 1.39–1.56× at 64 against the three 26–29 rps singles —
+repeatable to 0.06 rps between the two 128 runs. The gain is additive and
+uncontended: each pod's solo ceiling (22.4–23.3 and 19.2–19.8 rps at 32
+concurrent) sums to the paired figure, the service split work 1714/1698, and the
+node stayed at 26–32% CPU throughout. Both are on distinct cards — the node
+advertises 8, and an extended resource is allocated exclusively, so two pods each
+holding one cannot share a device.
+
+*Inference, not measurement:* the flat shape at one replica is consistent with
+`--max-num-seqs=16` being the per-replica ceiling — at 128 concurrent, Little's
+law puts ~108 requests in flight against a 16-slot batch. The value was never
+varied, so the causal link is not established.
+
+Two things this measurement does **not** explain: the fresh pods top out at
+22–24 rps where the 4-day-old pod did 29.5, and their mean time-to-first-token
+differs **0.61 s vs 2.24 s** for equal request counts. Per-device variance is the
+leading candidate; no experiment isolates device, warm-up, or driver state. It is
+why the pair reaches 41 rps and not 44.
+
+Raw record: `install/overlays/rhgaudi3s2/evidence/2026-12-16-accelerator-scaling.md`.
 
 ### 3. Praxis is not the bottleneck at any measured load
 
-It delivered 37.7 rps end to end at 128 concurrent (58.3 in an earlier run) and
-its CPU sat at ~10 millicores. It is I/O-bound; the default `threads: 2`
-(the startup log prints `threads=2`; the config does not set it) is adequate
-here. Raising it is not the first thing to try.
+It delivered 37.7 rps end to end at 128 concurrent (58.3 in an earlier run; both
+are single-wave burst figures — see "Peak") and its CPU sat at ~10 millicores. It
+is I/O-bound; the default `threads: 2` (the startup log prints `threads=2`; the
+config does not set it) is adequate here. Raising it is not the first thing to
+try. The ~41 rps sustained figure above is raw-endpoint; the full Praxis path was
+**not** re-measured under sustained load at two replicas, so end-to-end sustained
+throughput is unquantified.
 
 ### 4. The shim and llm-d-sc are not the bottleneck
 
-Shim alone at 64 concurrent: **0.15 s mean, 0.40 s p95, ~130–200 rps** — an
-order of magnitude above the accelerator and ~50× above the CPU pool. Its
-0.5-CPU limit is ample. llm-d-sc is likewise not exercised (see the
+Shim alone at 64 concurrent: **0.15 s mean, 0.40 s p95, ~130–200 rps** — 3–5× the
+accelerator's sustained rate and 10–14× the tuned CPU pool (30–60× the untuned
+one, which is where the old "~50×" came from). Its 0.5-CPU limit is ample. llm-d-sc is likewise not exercised (see the
 batch-sensitivity caveat below, which is a correctness issue, not throughput).
 
 ### 5. The gateway is not throughput-limited — it is the reliability limit
@@ -286,11 +342,15 @@ as model errors.
 
 ### 6. The node is over-committed on paper, under-used in practice
 
-CPU **requests are 99% of allocatable** (285.6 of 287.5 cores) and limits 184%.
-Actual use is low — the CPU model burst to 21 cores without throttling. The
-practical consequence is *variance*: a neighbour's burst moves this stack's
-numbers by 1.5–5×, which is exactly what the two CPU runs show (0.6 vs 3.9
-rps). Treat any single run as one sample from that distribution.
+CPU **requests are 98% of allocatable** (284,200m of 287,500m as of 2026-12-16,
+with both accelerator replicas running at `requests.cpu: 1`) and limits 201%.
+Actual use is low — the node sat at 26–32% (75–95 of 287 cores) during a
+128-concurrent accelerator burst, and the CPU model burst to 21 cores without
+throttling. The practical consequence is *variance*: a neighbour's burst moves
+this stack's numbers by 1.5–5×, which is exactly what the two CPU runs show (0.6
+vs 3.9 rps). Treat any single run as one sample from that distribution. It also
+means **any new pod has to be placed in the last ~3 cores of request space**, which
+is why the second accelerator replica declares 1 CPU rather than 4.
 
 ### 7. The quota is a throttle that looks like a bottleneck
 
@@ -308,9 +368,9 @@ the only rate this stack can hold for an hour.
 |---|---|---|
 | `SIMPLE` → CPU | Frees the accelerator for hard prompts; no accelerator request at all | The "simple" path is the **slow** path: 0.9 s tuned (2.19 s stock) vs 0.39 s single, and ~3× less throughput at 32 concurrent (8.4 vs 24.6 rps). The label describes the prompt, not the latency. |
 | Four labels → two models | One cheap tier, one capable tier; `MEDIUM`/`COMPLEX`/`REASONING` share capacity | No differentiation inside the accelerator tier; a 14B rung exists only as an unapplied annex |
-| `--max-num-seqs=16` | Bounded memory; predictable batch | Caps concurrency per engine; CPU throughput *drops* past it and accelerator throughput flattens near it |
+| `--max-num-seqs=16` | Bounded memory; predictable batch | Caps concurrency *per replica*; CPU throughput *drops* past it and the accelerator plateaus at 27–31 rps per replica, flat from 16 to 128 concurrent |
 | Classifier on CPU, cheap | No accelerator for routing; ~0.15 s per call | Near a decision boundary the label is batch-sensitive (34/26 pool split, below) |
-| Single replica of everything | Simple, cheap, easy to reason about | No HA; a rollout is a cold start (~2.6 s first request); no headroom for a second model |
+| Two accelerator replicas, one of everything else | Uses the spare card: 27–31 → ~41 rps sustained (~1.4×), additive and uncontended | Both replicas share one node and one failure domain, no PDB; a template change deadlocks the rollout; the pod's CPU request drops 4 → 1 to fit, which is below its measured 1–3 cores of use |
 | Exact-match classifier cache | Repeated prompts are free and perfectly stable | A load test with repeated prompts measures the cache; numerically identical prompts can hide routing bugs |
 
 ## Levers
@@ -324,23 +384,25 @@ the rest are things worth trying, not a record of improvements.
 | `PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL` | granite | Where an unavailable classifier lands (degrades *up*) | Costs accelerator capacity when the shim is down |
 | `PRAXIS_SEMANTIC_SELECTOR_TIMEOUT` | 2 s | How long Praxis waits for a label | Lower = more fallbacks under classifier load |
 | `runtime.threads` (Praxis) | 2 (default) | Proxy worker threads | Not the current limit; measure after fixing the CPU pool |
-| Praxis CPU request/limit | 100m / 2 | Burst room for TLS + proxy | Scheduler pressure on a 99%-committed node |
-| Shim replicas / CPU limit | 1 / 500m | Classification throughput | Already ~50× headroom vs the CPU pool |
+| Praxis CPU request/limit | 100m / 2 | Burst room for TLS + proxy | Scheduler pressure on a 98%-committed node |
+| Shim replicas / CPU limit | 1 / 500m | Classification throughput | ~10–14× headroom vs the *tuned* CPU pool; ~30–60× vs the untuned one |
 | `LLM_D_SC_CACHE` | `exact` | Removes repeat-classification cost | Makes repeated-prompt tests meaningless |
 | `RAYON_NUM_THREADS` (llm-d-sc) | 4 | Classifier CPU parallelism | Contends with the rest of the node |
-| `--max-num-seqs` (both LLMIS) | 16 | Engine batch width — now the named next lever for the CPU pool, and still the first for accelerator throughput | More KV memory, worse tail latency; **not yet tested** |
+| `--max-num-seqs` (both LLMIS) | 16 | Engine batch width — the named next lever for the CPU pool, and the per-replica ceiling for the accelerator | More KV memory, worse tail latency; **not yet tested** — the accelerator measures 27–31 rps *at* 16, which bounds what the value could add |
 | `VLLM_CPU_OMP_THREADS_BIND` (CPU model) | `0-47` (**changed**, was `auto`) | Which cores/NUMA nodes the OpenMP threads pin to; `auto` picks node 0 only — 23 cores. This was the whole CPU wall | 2.4–2.6× measured; memory bind stays on node 0, so half the threads read remote memory |
 | CPU model limit | `48` (**changed**, was `32`) | Headroom for the widened binding | Only binds once the binding exceeds 32 cores; limits are over-committed 184% already |
 | `--max-model-len` | 4096 | Context ceiling | Memory per sequence |
 | `--gpu-memory-utilization` | 0.60 (CPU model) | KV cache size | OOM / preemption if raised blindly |
 | `--enforce-eager` (CPU model) | on | Removes graph capture | Turning it off is the only obvious CPU decode lever; untested on this image |
 | Subscription `tokenRateLimits` | 1M / 1h | Removes the 3-minute quota wall | Weakens the 429 demo beat — use the metered subscription for that |
-| Accelerator replicas | 8 allocatable, **7 held** | More `granite` replicas | Nothing can be added without freeing one; verify before planning |
-| CPU model replicas | 1 | More `qwen` capacity | Needs 8 uncommitted cores (**1.85 available** → `Pending`) *and* a per-replica bind; `auto` pins every replica to the same 23 cores. See the tuning section |
+| Accelerator replicas | **2** (**changed**, was 1); 8 allocatable, **0 free** | More `granite` throughput: ~1.4×, ~41 rps vs 27–31 sustained, additive and uncontended | Nothing can be added without freeing a card; the second replica only fits once `requests.cpu` drops to 1; a rolling update deadlocks (trap 10) |
+| Model `requests.cpu` (accelerator) | **1** (**changed**, was 4); limit still 16 | Room for a second replica on a 98%-requested node — ~3.3 cores of headroom instead of ~0.3 | The request no longer covers measured use (1–3 cores per pod), so under real CPU pressure this pod is throttled first |
+| CPU model replicas | 1 | More `qwen` capacity | Needs 8 uncommitted cores (**~3.3 available** → `Pending`) *and* a per-replica bind; `auto` pins every replica to the same 23 cores. See the tuning section |
 
-The highest-value "lever" is not a knob: **make vLLM metrics scrapeable**.
-Queue depth and TTFT are the two signals that would turn every inference above
-into a measurement, and neither is reachable today.
+The highest-value "lever" turned out not to be a knob: **vLLM metrics are
+readable, and were wrongly reported as blocked.** Queue depth and TTFT are what
+turn the inferences above into measurements, and both come from the model's own
+`/metrics` (see trap 7).
 
 ## Traps that will corrupt a load test
 
@@ -542,21 +604,86 @@ into a measurement, and neither is reachable today.
    hold the body in a variable. At **256 concurrent it OOMKills** (exit 137, 6
    restarts) and returns a handful of rows; a truncating CSV means the client
    died, not the stack. Check `restartCount` before believing a short run.
-6. **Run-to-run variance of 1.5–5×** on a shared, 99%-requested node. Report
+6. **Run-to-run variance of 1.5–5×** on a shared, 98%-requested node. Report
    ranges and shapes, and re-run the control.
-7. **No internal model metrics.** vLLM `/metrics` is blocked, so the model side
-   is black box by necessity. The gateway now exposes `/metrics` on
-   `admin.metrics_address` (see `install/README.md`), which counts selector
-   decisions and request latency but says nothing about the model's queue.
+7. **vLLM metrics *are* reachable — an earlier version of this trap was wrong.**
+   It said `/metrics` was blocked and the model side was black box "by
+   necessity". It is not: `ai-models` has no NetworkPolicy, so from any
+   `agma-spike` pod the endpoint answers on the same TLS port as the API —
+   `curl -sk https://<podIP>:8000/metrics` (plaintext gives
+   `curl: (52) Empty reply from server`). That is where
+   `vllm:time_to_first_token_seconds{_sum,_count}`,
+   `vllm:num_requests_running/waiting`, `vllm:request_success_total` and the
+   token counters in section 2 came from. A 15 s scrape is enough to read them.
+   What is still missing is *history* — there is no ServiceMonitor, so a
+   post-hoc question needs a scrape during the run or a side channel. The
+   gateway's own `/metrics` (see `install/README.md`) covers selector decisions
+   and latency, not the model's queue.
+
+8. **The model CR owns the Deployment; scaling it directly is reverted.** `oc
+   scale deploy/granite-31-8b-maas-kserve` goes back to its previous replica
+   count within ~2 minutes, and the event stream says who did it:
+   `llminferenceservice/granite-31-8b-maas  Updated v1.Deployment
+   ai-models/granite-31-8b-maas-kserve`. The supported knobs are the CR's
+   `spec.replicas` and `spec.template.containers[*]`; nothing else survives.
+
+9. **A merge patch on `spec.template.containers` erases the container.** `oc
+   patch --type=merge`, or a kustomize `patches:` entry without a merge key,
+   *replaces the whole list*. Patching only the CPU request therefore dropped
+   `image`, `args`, and the `habana.ai/gaudi` request; the pod scheduled with no
+   accelerator and crash-looped with
+   `RuntimeError: Failed to infer device type`. Use JSON6902 (a bare list of ops)
+   so one field changes.
+
+10. **Rolling out a template change deadlocks.** The Deployment is
+    `RollingUpdate` with `maxSurge: 25%`, so 2 replicas surge to **3** pods before
+    any is removed — three cards transiently against one free, and both old and
+    new pods sit `Pending`. The CRD has no `strategy` field, so this cannot be
+    tuned through the supported surface. Measured cost of clearing it by deleting
+    the pods: **~6.5 minutes with no granite path** (16:06:03 → 16:12:43 on
+    2026-12-16), which happened to be harmless only because the CronJob was
+    suspended. Before any template change, decide whether you are willing to take
+    that outage.
+
+11. **Stale ReplicaSets keep holding cards and CPU.** A leftover ReplicaSet from a
+    bad template keeps its pods' requests alive, and newly created pods are then
+    refused with `0/1 nodes are available: 1 Insufficient cpu` — even though a
+    card looks free. Garbage collection does not clean up while the pods are
+    `Pending`; delete the stale ReplicaSets explicitly.
+
+12. **A fresh replica is not usable for ~5 minutes, and it restarts once.** `main`
+    exits 1 with `huggingface_hub.errors.HFValidationError: ... '/mnt/models'`
+    because the modelcar sidecar has not finished writing when vLLM starts; the
+    restart recovers it. Pre-existing, unrelated to load, but it means "scale up
+    and immediately test" measures a crash loop. Related trap: `oc logs
+    deploy/<name>` picks a pod non-deterministically during a rollout and can
+    read the *terminating* pod's old log — resolve the pod name first.
+
+13. **Per-device performance varies by up to 3.7×.** Two replicas on two devices,
+    equal request counts (1714/1698), mean time-to-first-token **0.61 s vs
+    2.24 s**, and their solo throughput ceilings differed 22.4–23.3 vs 19.2–19.8
+    rps. Fresh pods also topped out lower than a 4-day-old one (22–24 vs 29.5).
+    Never compare two runs without noting which pod and device served them, and
+    do not read a 20% swing as a config effect without checking that first.
 
 ## What this does not claim
 
 - No p95 at production load, no throughput guarantee, no capacity plan.
-- One node, one replica per component, one tenant, 32 output tokens per request.
-- The accelerator ceiling at 128 concurrent was not found; it was still rising.
-  **128 is the highest level measured.** 256 was attempted and produced nothing
-  usable: the 256 MiB load-generator pod was OOMKilled. No 256-concurrent figure
-  exists for either branch, and nothing above 128 is claimed.
+- One node, **two replicas of the accelerator model** and one of everything else,
+  one tenant, 32 output tokens per request.
+- The accelerator's **sustained** ceiling is 27–31 rps at one replica and ~41 rps
+  at two, both flat at 128 concurrent. **128 is the highest level measured** —
+  nothing above it is claimed, and whether ~41 is the pair's ceiling or just the
+  next plateau is untested. The older 38–58 rps band was single-wave burst rate,
+  not sustained throughput (see "Peak").
+- **Why the fresh pods are slower per replica** (22–24 vs 29.5 rps) and why their
+  TTFTs differ 3.7× is unknown. Per-device variance is a candidate, not a
+  measurement; nothing here isolates device, warm-up, or driver state.
+- **Two replicas are not redundancy.** Both live on one node, in one failure
+  domain, with no PDB. The gain is throughput only.
+- **The full Praxis path was not re-measured at ~41 rps.** The sustained figures
+  come from the raw model endpoint; the last end-to-end Praxis numbers are the
+  single-wave bursts in "Peak".
 - `--max-num-seqs` and `--enforce-eager` are suggested levers; they were **not**
   changed or measured. The CPU gain above came from binding and quota only.
 - The tuned CPU curve is still three runs on a shared node, and it is not

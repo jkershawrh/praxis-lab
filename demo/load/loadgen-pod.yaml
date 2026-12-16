@@ -1,0 +1,47 @@
+# The client pod for a load run: bash, curl, and enough memory to hold 128+
+# concurrent connections. Not part of the install bundle — apply it for a run,
+# delete it after.
+#
+#   oc apply -f demo/load/loadgen-pod.yaml
+#   ./demo/load/fixed-run.sh two-c128 128 20 32
+#   oc delete -f demo/load/loadgen-pod.yaml
+#
+# It exists because the obvious client — `deploy/maas-api`, which `probe.sh`
+# uses — is 0.5 CPU / 256 MiB and OOMKills at 256 concurrent. Any pod with bash
+# and curl that can reach the model will do; this one is sized for the 128-256
+# range and is restricted-PSA compliant.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: loadgen
+  namespace: agma-spike
+  labels:
+    app: loadgen
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: loadgen
+      # Pinned by digest: this repository publishes no `latest` tag, and an
+      # unpinned pull fails with "must be pulled with an explicit version".
+      image: registry.redhat.io/rhoai/odh-maas-api-rhel9@sha256:3e8a33c4d4bf440241b6a217952a56fa27b09d903866b7250125eb338ff7bd35
+      command: ["/bin/bash", "-c", "sleep infinity"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        runAsUser: 1000
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests:
+          cpu: 200m
+          memory: 128Mi
+        limits:
+          # The limit is the client's headroom, not a measurement of it: 128
+          # concurrent with 2.6 s mean latency holds ~330 requests' worth of
+          # sockets and bodies without approaching this.
+          cpu: "12"
+          memory: 2Gi

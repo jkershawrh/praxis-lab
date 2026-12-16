@@ -1,7 +1,22 @@
 # Load harness
 
-One script, `probe.sh`, plus the rules that keep a load test honest. Read
+The scripts and the rules that keep a load test honest. Read
 `../SCALE-TESTS.md` for what the numbers mean.
+
+There are two harnesses, and they measure different things: `probe.sh` fires one
+**burst** and reports how fast it drains; `fixed-run.sh` holds a **sustained**
+rate for a fixed number of seconds. The sustained figure is 1.5–2× lower. See
+"Sustained load" below.
+
+## Files
+
+| File | What it is |
+|---|---|
+| `probe.sh` | one burst; runs inside any pod with `curl` |
+| `fixed-load.sh` | the in-pod sustained workload (`fixed-run.sh` copies it in) |
+| `fixed-run.sh` | host-side driver: copy, run, read back, aggregate |
+| `loadgen-pod.yaml` | the sized client pod for sustained runs |
+| `cpu-tune.sh` | apply/revert the CPU model's thread binding and limit |
 
 ## Run it
 
@@ -33,6 +48,42 @@ Classifier only:
 $OC exec -i -n redhat-ai-gateway-infra deploy/maas-api -- sh -s < load/probe.sh -- shim 64 64
 ```
 
+## Sustained load: `fixed-run.sh`
+
+`probe.sh` fires `REQUESTS` (default = `CONCURRENCY`) and divides by the time the
+wave takes. That is a **burst** rate. For a **sustained** rate, use the pair:
+
+```sh
+export KUBECONFIG=$HOME/.kube/config-rhgaudi3s2
+./load/fixed-run.sh two-c128 128 20 32
+# two-c128 conc=128 elapsed=24.24s requests=1004 rps=41.43
+#   codes=200:1004
+#   latency mean=2.645s p50=2.257s p95=5.094s max=5.880s
+```
+
+It copies `fixed-load.sh` into a client pod (`NS`/`POD`, default
+`agma-spike/loadgen`), runs closed-loop load for `DURATION` seconds, reads
+`results.tsv` back and aggregates it. Timestamps are taken inside the pod, so
+`oc exec` latency is not in the throughput. Every request gets a unique prompt.
+
+The client pod is not part of the install bundle — it exists only for a run:
+
+```sh
+$OC apply -f demo/load/loadgen-pod.yaml      # bash + curl, 12-CPU/2Gi limit
+./load/fixed-run.sh two-c128 128 20 32
+$OC delete -f demo/load/loadgen-pod.yaml
+```
+
+The size matters: the `maas-api` pod the other recipes use is 0.5 CPU / 256 MiB
+and OOMKills at 256 concurrent (see the rules below), so sustained runs get their
+own client. The image is pinned by digest because that repository publishes no
+`latest` tag. Any pod with `bash` and `curl` that can reach the model will do.
+
+The two harnesses disagree by design, not by error: one wave of 128 at p50 1.1 s
+looks like ~50 rps, while 20 s of sustained load at 128 concurrent is 30.5 rps on
+the same replica, because after the first wave the engine's 16 slots are the
+limit and the rest queue. Quote which one you mean.
+
 ## Tuning the CPU model
 
 `probe.sh` only measures. The CPU model's thread binding is changed with:
@@ -44,7 +95,7 @@ $OC=/Users/jkershaw/bin/oc ./load/cpu-tune.sh revert   # back to stock: auto bin
 
 It is idempotent and refuses to start a rollout it does not need. Two warnings:
 the model reloads (**~5 minutes** of downtime), and the rollout cannot surge —
-a second pod needs an 8-core *request* and the node has ~1.9 uncommitted — so
+a second pod needs an 8-core *request* and the node has ~3.3 uncommitted — so
 the script deletes the old pod once the new one is `Pending`. Do not run it
 mid-demo.
 
@@ -79,13 +130,24 @@ probe.out | awk -F, 'NR>1 && $3!=200 {print "non-200:", $0}'
    between the two models in one 32-concurrent burst. Record the response
    `model`.
 4. **Stay under the quota.** `maas-unlimited` is 1M tokens/hour; one
-   `max_tokens=32` accelerator request bills ~132 tokens, so ~38 rps exhausts
-   it in ~3 minutes. Long runs hit 429 and look like a stack limit.
-5. **The client is small.** The `maas-api` pod is 0.5 CPU / 256 MiB with
-   `ulimit -n 1024`, and `/tmp` is read-only (`curl -o /tmp/...` yields `000`).
-   Do not push much past 256 concurrent from one pod, and never write temp
-   files inside it.
-6. **Report ranges.** The node is shared and 99% committed on paper; identical
-   runs varied 1.5–5×. One run is one sample.
-7. **No internal metrics.** vLLM `/metrics` is blocked by NetworkPolicy and
-   Praxis admin paths 404. Every number is client-side.
+   `max_tokens=32` accelerator request bills ~132 tokens, so a sustained ~41 rps
+   (the measured two-replica rate) exhausts it in **~3 minutes**. Long runs hit
+   429 and look like a stack limit. A 20-second run at 41 rps is ~820 requests
+   ≈ 108k tokens, which is why the short runs stay clean.
+5. **Watch the client, not just the stack.** `probe.sh`'s usual client —
+   `deploy/maas-api` — is 0.5 CPU / 256 MiB with `ulimit -n 1024`, and its `/tmp`
+   is read-only (`curl -o /tmp/...` yields `000`). At 256 concurrent it
+   `OOMKilled` with exit 137 and returned 27 and 5 rows. Do not push much past
+   128 from it; `fixed-run.sh` uses the sized `loadgen` pod instead.
+6. **Report ranges.** The node is shared, **98% committed on CPU requests**
+   (284,200m of 287,500m) while using ~30% of its cores, so a neighbour's burst
+   is free to move your numbers. Identical runs varied 1.5–5×. One run is one
+   sample, and state which harness produced it — `probe.sh` quotes a burst rate,
+   `fixed-run.sh` a sustained one.
+7. **vLLM metrics *are* reachable.** An earlier version of this rule said
+   `/metrics` was blocked; it is not. `ai-models` has no NetworkPolicy, so from
+   any `agma-spike` pod: `curl -sk https://<podIP>:8000/metrics` (the port
+   serves TLS; plaintext gives `curl: (52) Empty reply from server`). Queue
+   depth, TTFT and per-pod success counts come from there. What is missing is
+   *history* — there is no ServiceMonitor, so scrape during the run. Praxis
+   admin paths still 404.

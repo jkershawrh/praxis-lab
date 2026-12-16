@@ -10,15 +10,17 @@ each line before reusing the overlay elsewhere.
 |---|---|
 | Node | `rhgaudi3s2.fm2aihpcsed.com` |
 | CPUs | 288 (287,500m allocatable) |
-| CPU **requests** | 285,646m — **99% of allocatable** |
-| CPU **limits** | 184% of allocatable (over-committed, deliberately) |
-| Free CPU request | **1,854m** |
-| Accelerator cards | 8 allocatable, **7 held** |
-| Measured physical use | ~28% CPU, ~36% memory (the two are unrelated: requests ≠ use) |
+| CPU **requests** | 284,200m — **98% of allocatable** (2026-12-16, with two `granite` replicas at 1 CPU each) |
+| CPU **limits** | 201% of allocatable (over-committed, deliberately) |
+| Free CPU request | **3,300m** |
+| Accelerator cards | 8 allocatable, **8 held** (two are `granite`) |
+| Measured physical use | 26–32% CPU under a 128-concurrent burst, ~36% memory (the two are unrelated: requests ≠ use) |
 
 The free-request number is the one that decides what is possible. A CPU replica
-requests 8 cores, so a second one cannot schedule. Raising a **limit** is free;
-raising a **request** is not.
+requests 8 cores, so a second one cannot schedule. The accelerator replica's
+request was lowered from 4 to 1 for the same reason: ~3.3 cores of headroom is
+enough for a 1-CPU pod and not for a 4-CPU one, on a node whose *use* is half its
+*committed requests*. Raising a **limit** is free; raising a **request** is not.
 
 ## NUMA layout
 
@@ -49,7 +51,7 @@ stock limit of 32 and a 48-thread binding, the cgroup becomes the cap — measur
 (0.22 s total), and the pod uses ~24 of the 48 cores under load.
 
 The request stays at 8. It is not a capacity statement; it is what fits on a
-99%-committed node.
+98%-committed node.
 
 ## Two things this overlay cannot fix
 

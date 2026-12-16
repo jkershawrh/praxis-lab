@@ -144,8 +144,13 @@ and the root `README.md` are the ones kept current.
    repository. A staging cluster needs a build and push step, and its overlay
    needs new digests. (The CronJob's client image is a public RHOAI image, so it
    is the one piece that travels.)
-6. **One replica of everything, no PDBs.** Every model-template change is a short
-   outage — see the rollout policy below.
+6. **Two replicas of the accelerator model, one of everything else, no PDBs.**
+   The pair is throughput, not redundancy: both pods are on one node in one
+   failure domain, so a drain takes the whole `granite` path down. A rollback to
+   the honest single replica is deleting the patch in the overlay (see
+   `overlays/rhgaudi3s2/granite-scale.yaml`). It does **not** make a template
+   change a rolling one — the rollout still deadlocks on the surge (below), so it
+   is an outage either way — see the rollout policy.
 7. **The quota is shared by whoever holds the key.** Policy below.
 8. **Token accounting can fail open, silently.** The `payload-processing`
    EnvoyFilter (the `ext_proc` hop that counts tokens) is configured with
@@ -166,9 +171,9 @@ reach a person.
 
 ## Rollout policy (no-surge)
 
-A CPU model replica requests 8 cores and the node has ~1.85 free, so a new pod
-cannot schedule until the old one terminates. Expected: **2–5 minutes of
-downtime**, model reload. Therefore:
+A CPU model replica requests 8 cores and the node has ~3.3 free (~1.85 before the
+accelerator pair went in), so a new pod cannot schedule until the old one
+terminates. Expected: **2–5 minutes of downtime**, model reload. Therefore:
 
 - Model-template changes happen in an announced window, never during a demo.
 - `../load/cpu-tune.sh` encodes the dance (apply, watch for `Pending`, delete the
@@ -179,11 +184,21 @@ downtime**, model reload. Therefore:
 - Gateway and shim changes are cheap (sub-second restarts) and can be applied
   freely.
 
+**The accelerator model cannot roll at all.** With two replicas it surges to
+three pods (`maxSurge: 25%`) against **zero free cards**, so a template change
+leaves both old and new pods `Pending` until pods are deleted — which is the
+downtime, not a rolling update. Measured 2026-12-16: **~6.5 minutes with no
+`granite` path** (16:06:03 → 16:12:43), harmless only because the CronJob was
+suspended. The `LLMInferenceService` CRD exposes no `strategy` field, so the
+delete-the-pods dance is the only supported path. Raw record:
+`overlays/rhgaudi3s2/evidence/2026-12-16-accelerator-scaling.md`.
+
 ## Quota policy (staging testers)
 
 `maas-unlimited` is **1M tokens/hour** ≈ `7,500` requests/hour ≈ **2.1 rps
 sustained** at ~132 tokens/request. That is not a suggestion: at the accelerator's
-measured peak (~50 rps) the hour's budget is gone in ~2.5 minutes.
+measured sustained rate (~41 rps on two replicas) the hour's budget is gone in
+~3 minutes.
 
 - Load tests are announced, or run against a subscription created for them.
 - One shared key means one tester's load test starves everyone else for the rest
@@ -198,13 +213,16 @@ measured peak (~50 rps) the hour's budget is gone in ~2.5 minutes.
 | Component | Requests | Limits | Notes |
 |---|---|---|---|
 | `qwen25-3b-maas` (CPU) | 8 CPU, 24Gi | 48 CPU, 32Gi | The 8-core request is what blocks a second replica |
-| `granite-31-8b-maas` | 4 CPU, 32Gi, 1 accelerator | 16 CPU, 64Gi, 1 accelerator | 8 cards allocatable on this node, 7 held |
+| `granite-31-8b-maas` | 1 CPU, 32Gi, 1 accelerator (overlay; base declares 4 CPU) | 16 CPU, 64Gi, 1 accelerator | 8 cards allocatable on this node, **0 free**; the pair holds 2. A second replica only fits because the CPU *request* drops to 1 on a 98%-requested node |
 | `praxis-single` | 100m, 128Mi | 2 CPU, 512Mi | Measured ~10 millicores at 128 concurrent |
-| `classify-shim` | 50m, 128Mi | 500m, 256Mi | ~130–200 rps capacity, ~50× the CPU pool |
+| `classify-shim` | 50m, 128Mi | 500m, 256Mi | ~130–200 rps capacity, ~10–14× the tuned CPU pool |
 
 A node that cannot spare 8 CPU requests, or a second accelerator card, cannot
 hold a second replica of the corresponding model. That is a placement fact, not
-a tuning problem.
+a tuning problem. This node is now at 98% of allocatable CPU *requests* while
+using ~30% of its cores, which is why the second accelerator replica is cheap in
+practice and fragile on paper: it holds only because nothing else large lands on
+the node.
 
 ## Deferred until after staging
 

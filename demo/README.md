@@ -146,11 +146,12 @@ window is not. That is recorded here rather than smoothed over.
 ### Under load
 
 Concurrency was measured separately; see `SCALE-TESTS.md`. The stock CPU pool
-was the wall (~2.2 s single, ~3–4 rps at best) while the accelerator kept
-climbing to **37.7 rps at 128 concurrent** with latency flat at ~1.5 s. Praxis
-and the classifier were not the limiting hop at any measured load.
+was the wall (~2.2 s single, ~3–4 rps at best). Praxis and the classifier were
+not the limiting hop at any measured load.
 
-Peaks after tuning, at `max_tokens=32` through Praxis:
+Peaks after tuning, at `max_tokens=32` through Praxis. **These are single-wave
+burst rates** — `probe.sh` fires one wave of `CONCURRENCY` requests and divides
+by how long the wave takes:
 
 | Branch | Concurrency | rps | p50 |
 |---|---|---|---|
@@ -158,11 +159,18 @@ Peaks after tuning, at `max_tokens=32` through Praxis:
 | CPU (tuned) | 64 | **12.6–14.2** | ~3.0 s |
 | CPU (tuned) | 128 | 7.8–23.3 (unstable) | 2.4–9.1 s |
 
+**Sustained load is lower, and that is what to quote for capacity.** Measured
+2026-12-16 with a fixed-duration harness: **27–31 rps on one accelerator replica**
+(flat from 16 to 128 concurrent — it is saturated, the rest is queueing) and
+**~41 rps on two replicas**, ~1.4× for 2× the capacity, additive and uncontended
+because the node had a spare card. The pair is throughput, not HA: both pods are
+on one node with no PDB.
+
 **128 concurrent is where measurement stopped, not where the stack stopped:**
 at 256 the 256 MiB load-generator pod was OOMKilled and returned a handful of
 rows. There is no 256 figure for either branch. The real long-run ceiling is the
-subscription — 1M tokens/hour ≈ **2.1 rps sustained**, which ~50 rps burns in
-about 2.5 minutes.
+subscription — 1M tokens/hour ≈ **2.1 rps sustained**, which ~41 rps burns in
+about 3 minutes.
 
 The CPU wall turned out to be vLLM's own thread pinning, not the hardware: with
 `VLLM_CPU_OMP_THREADS_BIND=auto` it uses one NUMA node (23 cores) no matter what
@@ -236,7 +244,7 @@ git. `oc diff -k demo/install/overlays/rhgaudi3s2` must now return empty; if it
 does not, the cluster and this repo have diverged, which is the bug the bundle
 exists to catch. Two things to know before applying: the model pods take 2–5
 minutes to load, and a model-template change **cannot surge** on this node (8-core
-request against ~1.85 free), so the old pod has to terminate first. See
+request against ~3.3 free), so the old pod has to terminate first. See
 `install/README.md`.
 
 Config can be checked before rollout, from inside the running pod, because the
@@ -263,10 +271,13 @@ applied** — `MaaSModelRef` currently lists only the two models used above.
 
 ## What this demo does not claim
 
-- **Not a production topology.** Single replica per component, POC Postgres,
-  no HA, no backup.
-- **No benchmark.** The latency numbers are three samples per branch, on a
-  shared lab cluster, with 12 output tokens. No throughput, no p95, no load.
+- **Not a production topology.** Two replicas of the accelerator model on one
+  node, one of everything else, POC Postgres, no HA, no backup. The pair buys
+  throughput, not redundancy.
+- **Not a benchmark.** The per-prompt latencies above are three samples per
+  branch, on a shared lab cluster, with 12 output tokens. Throughput and p95
+  live in `SCALE-TESTS.md`; they are one node, one tenant, and they are not a
+  benchmark either.
 - **No claim that the classifier is always right.** It ranks prompts against
   anchors; a prompt can sit between two labels. The demo reports the labels it
   actually observed (0.998–0.999 confidence on the five prompts above) rather

@@ -36,8 +36,10 @@ access/                   how a person gets in without kube:admin; see ACCESS.md
 overlays/rhgaudi3s2/      facts about this machine, and nothing else
   qwen-bind.yaml            VLLM_CPU_OMP_THREADS_BIND=0-47
   qwen-limit.yaml           CPU limit 32 -> 48
+  granite-scale.yaml        replicas 1 -> 2, model CPU request 4 -> 1
   host-facts.md             NUMA map, accelerator cards, why 48
-  kustomization.yaml        image digests + the two patches
+  evidence/                 raw records behind the claims in ../STAGING.md
+  kustomization.yaml        image digests + the three patches
 ```
 
 Two rules, both enforced by review rather than tooling:
@@ -74,10 +76,11 @@ oc apply -k demo/install/overlays/rhgaudi3s2
 ```
 
 The model pods take **2–5 minutes** to load, and a rollout **cannot surge** on
-this node (each CPU replica requests 8 cores against ~1.85 available). The old
-pod has to terminate before the new one schedules. `../load/cpu-tune.sh` encodes
-that dance; a plain `apply` that changes the model template will sit `Pending`
-until the old ReplicaSet drains. Plan a window, do not watch it.
+this node (each CPU replica requests 8 cores against ~3.3 available, ~1.85 before
+the accelerator pair). The old pod has to terminate before the new one
+schedules. `../load/cpu-tune.sh` encodes that dance; a plain `apply` that changes
+the model template will sit `Pending` until the old ReplicaSet drains. Plan a
+window, do not watch it.
 
 ## Verify
 
@@ -238,15 +241,20 @@ maintained list, with status and the policies that go with it, is
    only identity that can patch the Namespace. `edit` also grants `pods/exec`
    inside `agma-spike` — unavoidable with the stock role, and confined to the
    demo's own pods.
-4. **One replica of everything, and no PDBs.** No HA; every model change is a
-   short outage.
+4. **Two replicas of the accelerator model, one of everything else, and no
+   PDBs.** The pair is throughput, not HA: one node, one failure domain, so a drain
+   takes the `granite` path down. Every model change is still an outage — worse
+   for the accelerator pair, whose rollout deadlocks on the surge (see
+   `STAGING.md`, rollout policy).
 5. **Images come from the cluster's own registry.** `praxis-ai-semantic` and
    `classify-shim` are built in-cluster (no Dockerfile in this repo for the
    gateway), so the digest in the overlay is only resolvable on a cluster whose
    registry holds those builds. A staging cluster needs a build+push step, and
    the digests change.
-6. **`--max-num-seqs=16` is untested.** It is the named next lever for
-   accelerator throughput; changing it here would be a guess.
+6. **`--max-num-seqs=16` is untested but now bounded.** It was never varied.
+   What is measured (2026-12-16) is the throughput *at* 16: 27–31 rps sustained
+   per accelerator replica, flat from 16 to 128 concurrent, and ~41 rps on the
+   two-replica pair. Changing it here would still be a guess.
 7. **The tuned overlay is opt-in.** `base/` alone runs the stock `auto` binding,
    which is what any other host should get until its own NUMA layout is checked.
 

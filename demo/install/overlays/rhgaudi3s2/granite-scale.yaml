@@ -1,0 +1,22 @@
+# A second replica of the accelerator model, because this node turned out to
+# have a spare card. Measured: 27-31 rps at one replica (saturated from 16
+# concurrent upward) against ~41 rps at two. See
+# evidence/2026-12-16-accelerator-scaling.md.
+#
+# The CPU request drop buys headroom, not permission. This node is 98%
+# committed on CPU requests (284200m of 287500m) while actually using ~30% of
+# its cores. A second replica at the base's `requests.cpu: 4` would fit by
+# roughly 300m — technically schedulable, and one unrelated pod landing on the
+# node would make it Pending for good. At `requests.cpu: 1` it has ~3.3 cores
+# of headroom, and measured usage under a 128-concurrent burst was 1.0-3.0
+# cores per pod. The 16-CPU limit is unchanged.
+#
+# This is a packing decision for this host, so it lives in the overlay:
+# `base/` keeps replicas: 1 and requests.cpu: "4", which is what a host you
+# have not measured should get.
+- op: replace
+  path: /spec/replicas
+  value: 2
+- op: replace
+  path: /spec/template/containers/0/resources/requests/cpu
+  value: "1"

@@ -202,7 +202,7 @@ grey-on-grey. Avoid scrolling during beats; everything important above the fold.
 | MaaS key | Secret `agma-spike/maas-api-key`, key `MAAS_API_KEY`, subscription `maas-unlimited` (1,000,000 tok/1h) |
 | Quota scene | Subscription `maas-metered` exists: 120 tokens / 1m per model |
 | Models | `qwen25-3b-maas` (no accelerator request → CPU), `granite-31-8b-maas` (1 × `habana.ai/gaudi`) |
-| Accelerator capacity | 8 allocatable, 7 held by other pods — do **not** count on scheduling anything new |
+| Accelerator capacity | 8 allocatable, **8 held** (two are `granite`) — do **not** count on scheduling anything new |
 
 Minting a key (must go through the gateway; `maas-api` directly 500s because
 Authorino injects `X-MaaS-Username`):
@@ -317,7 +317,7 @@ Total 300 s. Record in one take per beat; cut on beat boundaries.
 | 1:45–2:50 | `complex-accel` | Same input, new prompt, no config change. Label COMPLEX → granite. Pulse to **accelerator**. Answer + ~0.3 s. Put the two timings side by side. | Same code path, different pool; the only thing that changed is which model the label mapped to. |
 | 2:50–3:45 | `admission-metered` | MaaS panel: models, `ready:true`, subscriptions. Switch to metered key; 3× 200 then 429 with the quota reason. | Praxis routed; MaaS is what said no. Policy lives in the subscription, not the proxy. |
 | 3:45–4:30 | Separation + config | Show the `PRAXIS_SEMANTIC_SELECTOR_MAP` env var for 5 s; optionally `kuadrant-console-plugin` b-roll of the Gateway/HTTPRoute. | Routing is a config change, not a rebuild. Change the map, change the pool. |
-| 4:30–5:00 | Honest close | "What this does not claim" card: single replica, no HA, one tenant, handful of samples, router endpoint split cosmetic today. | Small, honest, shippable. |
+| 4:30–5:00 | Honest close | "What this does not claim" card: two accelerator replicas on one node (throughput, not HA), one tenant, handful of samples, router endpoint split cosmetic today. | Small, honest, shippable. |
 
 Production notes:
 

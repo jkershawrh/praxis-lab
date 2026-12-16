@@ -1,0 +1,75 @@
+#!/bin/bash
+# One fixed-duration run against a model, driven from a workstation.
+#
+#   KUBECONFIG=... fixed-run.sh LABEL CONCURRENCY DURATION MAX_TOKENS [URL] [MODEL]
+#
+#   LABEL        name for the run; results land in $TMPDIR/fixed-load/res-LABEL.tsv
+#   CONCURRENCY  closed-loop workers (each one request at a time)
+#   DURATION     seconds of load
+#   MAX_TOKENS   completion cap per request
+#   URL          default: the granite workload service, TLS, in-cluster
+#   MODEL        default: granite-31-8b-maas
+#
+# Env: KUBECONFIG (required), OC (default `oc`), NS (default agma-spike),
+#      POD (default loadgen), TMPDIR.
+#
+# The client pod must have curl and bash; loadgen-pod.yaml in this directory is
+# a sized, restricted-PSA-compliant one (apply, run, delete). The pod is used
+# because the numbers are client wall clock: measuring from the workstation adds
+# a Route, a proxy and a laptop's network to every sample.
+#
+# Example (the 2026-12-16 comparison, one replica vs two):
+#   fixed-run.sh one-c128 128 20 32
+#   fixed-run.sh two-c128 128 20 32
+set -u
+: "${KUBECONFIG:?set KUBECONFIG}"
+OC=${OC:-oc}
+NS=${NS:-agma-spike}
+POD=${POD:-loadgen}
+LABEL=${1:?}; CONC=${2:?}; DUR=${3:?}; MT=${4:?}
+URL=${5:-https://granite-31-8b-maas-kserve-workload-svc.ai-models.svc:8000}
+MODEL=${6:-granite-31-8b-maas}
+T=${TMPDIR:-/tmp}/fixed-load
+DIR=/tmp/load-$LABEL
+
+mkdir -p "$T"
+# Copy the probe into the pod once, then run it there so both timestamps come
+# from the same clock as the requests (an `oc exec` round trip is ~0.2 s, which
+# is 1% of a 20 s run but noise on a short one).
+$OC -n "$NS" exec -i "$POD" -- /bin/bash -c 'cat > /tmp/fixed-load.sh' \
+  < "$(dirname "$0")/fixed-load.sh"
+
+$OC -n "$NS" exec "$POD" -- /bin/bash -c \
+  "rm -rf $DIR; date +%s.%N > /tmp/t0 &&
+   /bin/bash /tmp/fixed-load.sh '$URL' '$MODEL' $CONC $DUR $MT $DIR &&
+   date +%s.%N > /tmp/t1"
+
+START=$($OC -n "$NS" exec "$POD" -- /bin/cat /tmp/t0 | tr -d '\r')
+ENDT=$($OC -n "$NS" exec "$POD" -- /bin/cat /tmp/t1 | tr -d '\r')
+ELAPSED=$(python3 -c "print($ENDT - $START)")
+$OC -n "$NS" exec "$POD" -- /bin/cat "$DIR/results.tsv" > "$T/res-$LABEL.tsv"
+
+python3 - "$T/res-$LABEL.tsv" "$ELAPSED" "$CONC" "$LABEL" <<'PY'
+import statistics, sys
+path, elapsed, conc, label = sys.argv[1], float(sys.argv[2]), sys.argv[3], sys.argv[4]
+rows, codes = [], {}
+for line in open(path):
+    p = line.rstrip("\n").split("\t")
+    if len(p) != 4:
+        continue
+    try:
+        rows.append(float(p[2]))
+    except ValueError:
+        rows.append(float("nan"))
+    codes[p[1]] = codes.get(p[1], 0) + 1
+lat = sorted(t for t in rows if t == t)
+def pct(p):
+    k = max(0, min(len(lat) - 1, int(round(p / 100.0 * (len(lat) - 1)))))
+    return lat[k]
+print("%s conc=%s elapsed=%.2fs requests=%d rps=%.2f"
+      % (label, conc, elapsed, len(rows), len(rows) / elapsed if elapsed else 0))
+print("  codes=" + " ".join("%s:%d" % (k, v) for k, v in sorted(codes.items())))
+if lat:
+    print("  latency mean=%.3fs p50=%.3fs p95=%.3fs max=%.3fs"
+          % (statistics.mean(lat), pct(50), pct(95), lat[-1]))
+PY

@@ -31,3 +31,9 @@ patches:
       version: v1alpha2
       kind: LLMInferenceService
       name: qwen25-3b-maas
+  - path: granite-scale.yaml
+    target:
+      group: serving.kserve.io
+      version: v1alpha2
+      kind: LLMInferenceService
+      name: granite-31-8b-maas
