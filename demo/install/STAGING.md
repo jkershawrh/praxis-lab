@@ -4,11 +4,11 @@ This is the honest scoreboard for moving the demo from "runs on one lab node" to
 "someone else can use it repeatedly". Production is out of scope, and so are the
 items marked deferred.
 
-Status was last checked against the live cluster on **2026-12-13**, after access
+Status was last checked against the live cluster on **2026-12-16**, after access
 was restored. The cluster is OpenShift **5.0.0** (channel `candidate-5.0`,
 upgraded from 4.22.20 on 2026-11-04) with the Red Hat OpenShift AI operator at
-**3.5.6**. Every row below marked live was run against it on 2026-12-11, 12 or
-13; anything not run says so.
+**3.5.6**. Every row below marked live was run against it on 2026-12-11, 12, 13,
+14 or 16; anything not run says so.
 
 The documents under `migration/` and the lab material predate that upgrade and
 record OCP 4.36.5 / RHOAI 3.5.5 because that is what was there when they were
@@ -32,6 +32,7 @@ and the root `README.md` are the ones kept current.
 | The stale rule's guard does not page a deliberate suspend | CronJob suspended for ~2 min: the series appeared, then the `unless` clause dropped it, and it returned on revert |
 | There is a non-admin way to run the demo, and it works | `access/make-kubeconfig.sh` minted a `demo-operator-jkershaw` token (2 h, JWT expiry decoded), and `oc create job --from=cronjob/praxis-e2e` under it returned `OK: 5 of 5 routed as configured` in 10 s |
 | That identity is narrower than `kube:admin` | `can-i` under the real token: create jobs in `agma-spike` **yes**; create projects **no**; patch namespaces **no**; `pods/exec` in `redhat-ai-gateway-infra` **no**; read `LLMInferenceService` in `ai-models` **yes** |
+| A person can log in without `kube:admin` | `HTPasswd` provider added 2026-12-16 alongside `kubeadmin`; `oc login -u jkershaw` → `jkershaw`, then under that identity `make-kubeconfig.sh` minted a new SA token and `oc create job --from=cronjob/praxis-e2e` returned `OK: 5 of 5`. 38 s authentication-operator blip, no pod restarts. See `ACCESS.md` "Stage 1" |
 | The OpenShift version claim is settled | `oc get clusterversion` → `5.0.0`. The old `README.md` line said 4.36.5, which was never a version of this cluster; corrected, with the AI operator now pinned to what `oc get csv` reports |
 | Track 1 runs on this cluster, not just on Oberon | `docs/verification/track1.md`: `red` before, `solve.sh`, `green` 7/7, on 2026-12-14 with the pinned v0.3.0 digest; a caller-supplied auth header returned the mock response through the edge Route, and the gateway key is absent from the logs |
 | Failure modes are documented, with numbers | `../SCALE-TESTS.md` — including the ones that are unexplained |
@@ -54,12 +55,16 @@ and the root `README.md` are the ones kept current.
    were seen firing, but there is no Alertmanager receiver, so the destination is
    the console's alert list. That is a monitoring-stack change, and it is the
    difference between "we would know" and "we would notice".
-3. **Access still defaults to `kube:admin`, and nothing rotates.** The
-   ServiceAccount path works, but `~/.kube/config-rhgaudi3s2` is still a
-   `sha256~…` token that expires in 24 hours, and a minted token is not renewed
-   at 1 h 59 m. Also, `edit` grants `pods/exec` **inside `agma-spike`** — it is
-   confined to the demo's own pods, so it is acceptable, but the earlier claim
-   of "no `pods/exec` anywhere" was wrong and is now stated precisely.
+3. **Access no longer goes through `kube:admin`, but the token still dies at 24 h.**
+   An additive `HTPasswd` provider now exists (`ACCESS.md`, "Stage 1"), so a
+   session is `oc login -u jkershaw` against a password that does not expire:
+   no console, no `kube:admin`, nothing passed hand to hand. What did **not**
+   change is the 24-hour token — OpenShift issues those with no refresh token, so
+   nothing stays logged in overnight and nothing rotates itself. `kube:admin`
+   also remains the only identity that can patch the Namespace. Separately, `edit`
+   grants `pods/exec` **inside `agma-spike`** — confined to the demo's own pods,
+   so it is acceptable, but the earlier claim of "no `pods/exec` anywhere" was
+   wrong and is now stated precisely.
 4. **The alerts depend on the platform querier.** OpenShift's user-workload
    Prometheus does not scrape kube-state-metrics: 176 series in `agma-spike`,
    zero `kube_*`. The rules only see `kube_job_status_failed` and
