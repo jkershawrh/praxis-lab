@@ -344,28 +344,131 @@ into a measurement, and neither is reachable today.
 
 ## Traps that will corrupt a load test
 
-1. **Idle 500s at the gateway.** After ~80 s idle, **9 of 16** first-burst
-   requests returned a bare `500 Internal Server Error.`, then the next two
-   bursts were clean. A single request after idle also 500'd once, and 200'd
-   another time (in 4.5 s — the cold path). It is intermittent, not
-   deterministic.
+1. **Idle 500s at the gateway, emitted by Kuadrant's WASM shim.** After ~80 s
+   idle, **9 of 16** first-burst requests returned a bare
+   `500 Internal Server Error.`, then the next two bursts were clean. A single
+   request after idle also 500'd once, and 200'd another time (in 4.5 s — the cold
+   path). It is intermittent, not deterministic.
 
-   Re-measured on 2026-12-14 from a fresh `ubi-minimal` client pod, one request
-   at a time, no concurrency: at ~100–110 s gaps, **1 failure in 13**
-   (`http=500`, body `Internal Server Error.`, 0.53 s — not a timeout); at 20 s
-   gaps, **14 of 14** returned 200. So it needs a quiet period near the old
-   ~80 s figure, and it is not connection reuse by a long-lived client. The one
-   observed failure carried no upstream detail in its headers; the successful
-   responses next to it carried `via: 1.1 praxis`, `x-gateway-model-name` and
-   `server: uvicorn`.
+   Rates, all one request at a time with no concurrency: **1 in 13** at ~100–110 s
+   gaps (2026-12-14, `ubi-minimal` client), **0 in 14** at 20 s gaps (2026-12-14,
+   same client), **5 in 20** at 105 s gaps (2026-12-16 run 1, the `idle-probe` pod),
+   **0 in 20** at the same 105 s gap (2026-12-16 run 2, same probe, CronJob left
+   running). Same conditions, opposite results 35 minutes apart: that spread is the
+   finding, not a number to average.
 
-   The earlier attribution — a stale gRPC connection from Praxis to
-   `payload-pre-processing` — is an inference from the 2026-12-11 logs, and the
-   logs cannot corroborate it now: `praxis-single` emitted **0 lines in 10
-   minutes** spanning three requests, one of them a 500. Absence of a log line
-   is therefore not evidence about this path at all. Treat the mechanism as
-   unknown. **Always warm up and retry a 500 once**; otherwise it looks like
-   the model failing under load.
+   **Where it comes from (measured 2026-12-16).** The 500 is produced *inside the
+   MaaS gateway's Envoy*, by Kuadrant's WASM shim, before the model is ever asked:
+
+   ```
+   wasm log kuadrant-wasm-shim kuadrant_wasm_shim: gRPC status code is not OK  thread=16
+   [..] "POST /v1/chat/completions HTTP/1.1" 500 -  -  ... 177 23 206 ... outbound|8000||qwen25-3b-maas-kserve-workload-svc...
+   ```
+
+   Four facts pin it there, and they agree:
+
+   - **1:1 correlation.** Five wasm errors, five 500s, no wasm error without a 500
+     and no 500 without one. All five hit the `qwen` pool; the four `granite` 200s
+     in the same window are the CronJob's own prompts.
+   - **The response is a local reply, not a proxied one.** `response_code_details`
+     is empty (a proxied success says `via_upstream`), and the body is exactly
+     **23 bytes** — `Internal Server Error.` is 22 plus a newline. No Rust source in
+     Praxis emits that string.
+   - **It is a deadline, not a refused connection.** Measured *inside Envoy*, the
+     five failures took **204, 205, 206, 213 and 232 ms**; the 49 successes in the
+     same capture took 251–1433 ms (median 922). The client's own wall clock read
+     0.26–0.55 s because it also pays TLS and Praxis's handling — always use the
+     Envoy number for this comparison. A refused or reset gRPC connection returns
+     in single-digit milliseconds; ~205 ms is a budget running out.
+   - **The model never answered.** Envoy never produced an upstream response:
+     23 bytes sent, no `via_upstream`, and the destination logged is the model
+     pool the request was headed for, not one that replied.
+
+   **Which hop — corrected 2026-12-16.** An earlier version of this note named
+   `kuadrant-operator-wasm.openshift-operators.svc:8082`. That was wrong, and the
+   `kuadrant-maas-default-gateway` EnvoyFilter refutes it: `:8082` appears only in
+   the wasm filter's `vm_config.code.remote.http_uri`, the URL Envoy fetches
+   `plugin.wasm` from **once, when the VM starts** (`timeout: 10s`,
+   `failure_policy: FAIL_RELOAD`). It is not a request-path service, and the pod
+   being up 4d20h with 0 restarts says nothing about a per-request failure.
+
+   The shim's own configuration declares exactly four services, and none is
+   `:8082`:
+
+   | service | endpoint | timeout | `failureMode` |
+   |---|---|---|---|
+   | `auth-service` | cluster `kuadrant-auth-service` → Authorino `:50051` | **200 ms** | `deny` |
+   | `ratelimit-check-service` | cluster `kuadrant-ratelimit-service` → Limitador `:8081` | 100 ms | `allow` |
+   | `ratelimit-report-service` | cluster `kuadrant-ratelimit-service` → Limitador `:8081` | 100 ms | `allow` |
+   | `ratelimit-service` | cluster `kuadrant-ratelimit-service` | 100 ms | `allow` |
+
+   Two rate-limit hops cannot produce this 500 at all: they are `allow`, so a
+   failure there lets the request through by design — the same shape as the
+   `ext_proc` refutation below — and their budget is 100 ms, not 205. That leaves
+   the **`auth-service` call to Authorino**.
+
+   **Confirmed by counter, not just by timing.** Limitador increments
+   `authorized_calls{limitador_namespace="ai-models/<route>"}` once per request that
+   reaches the rate-limit check, so the counter is a ledger of "did this request get
+   past auth". It can be checked two ways:
+
+   - *Live (run 2).* Over `14:22:09`–`14:43:57` the counter moved **+15** on the
+     qwen route and **+4** on granite, and the gateway's access log for the same
+     window holds exactly **15 qwen and 4 granite POSTs** (probe plus the `14:30`
+     CronJob). One increment per request, no slack: the instrument is exact.
+   - *Retroactively (run 1, from Thanos).* The series is scraped every 15 s by
+     `openshift-monitoring/k8s`, so the historical values are still queryable. The
+     20 probe requests produced **15 increments — one for each of the 15 `200`s and
+     none for the five `500`s.** Between `13:32:15` and `13:37:15` the counter sat at
+     `2327`→`2328` while three requests went by: two 500s and one 200.
+
+   So the five failures never reached the rate-limit check. They died on the
+   `auth-service` hop, before it. Timing and the counter agree independently, which
+   makes the hop measured rather than inferred.
+
+   What remains unexplained is narrow and is *not* the hop: `failureMode: deny`
+   should turn an auth failure into a denial (403), and this is a 500 with a
+   23-byte body. All five errors report `thread=16`, the only worker that logged any
+   wasm line.
+
+   **It is not a stale client connection.** The gateway access log carries the
+   client's source port, and **every POST in the 75-minute capture — 54 of them,
+   49 × `200` and 5 × `500`, across both probe runs and both CronJob bursts — rode
+   a single TCP connection** (`10.128.0.94:46344` → `10.128.0.133:443`). A 200
+   arrives on that same 4-tuple seconds after a 500. Whatever goes stale is
+   per-worker state inside Envoy, not the socket Praxis holds open.
+
+   **Refuted by configuration: the `ext_proc` hop.** The old explanation was a
+   stale gRPC connection to `payload-pre-processing`. The `payload-processing`
+   EnvoyFilter sets **`failure_mode_allow: true`** with `message_timeout: 300s`, so
+   a failure there makes Envoy *allow the request through* — it cannot produce a
+   500. (The visible cost of that hop failing is unbilled tokens.) This is a
+   stronger refutation than the on-record one ("Praxis logged 0 lines", which only
+   showed Praxis was silent, and Praxis is merely the client).
+
+   **What is still unknown: the trigger, and why a 500.** Idleness alone is not
+   deterministic — with the CronJob suspended, eight consecutive 105 s-gap requests
+   after `13:52:48` all returned 200, and the 20-request run 2 that followed
+   (`14:10`–`14:43`, CronJob re-enabled) returned **0 failures**. The auth side
+   cannot close the gap either: Authorino exposes controller-runtime metrics only —
+   no per-request counter, no gRPC listener rate — so whether it saw the call, and
+   *how* it failed, is not observable from outside. And `deny` should have yielded a
+   403; the 500 with a 23-byte body is not the response its own config describes.
+
+   Practical rules, unchanged: **always warm up and retry a 500 once**, and never
+   read a bare 23-byte 500 as the model failing under load.
+
+   Raw material, verbatim, including what it does *not* establish:
+   `install/overlays/rhgaudi3s2/evidence/2026-12-16-idle-500.md`.
+
+   The discriminating test, **not yet run**: after a quiet period, send a small
+   concurrent burst rather than one request at a time. Praxis speaks HTTP/1.1
+   upstream (the gateway logs `"POST … HTTP/1.1"`), so N requests in flight need N
+   connections and therefore spread across Envoy workers. Failures and successes
+   interleaved *within one burst* would mean per-worker channel state; a burst that
+   fails as a whole would point at Authorino's side rather than the worker. Neither
+   result is known today.
+
 2. **Quota, not capacity.** 1M tokens/hour ≈ 2.5–3 minutes at 38–50 rps. A 429 in a
    long run is the subscription, not the stack.
 3. **The classifier cache.** `LLM_D_SC_CACHE=exact` makes repeated prompts
@@ -403,10 +506,15 @@ into a measurement, and neither is reachable today.
   monotonic (64 beat 32). That inversion is unexplained, not a feature.
 - Memory remains bound to NUMA node 0 while threads span nodes 0–1. The remote-
   memory cost was not removed, only lived with.
-- The idle-500 root cause is unknown. It reproduces (1 in 13 at ~105 s idle on
-  2026-12-14, 0 in 14 at 20 s), but the failing hop is not identifiable: the
-  `praxis-single` log is effectively silent, so neither the old
-  `payload-pre-processing` inference nor any replacement can be checked from it.
+- The idle-500 **emitter and hop are identified** (Kuadrant's WASM shim on one
+  Envoy worker, failing the `auth-service` RPC to Authorino): ~205 ms against a
+  200 ms budget, and the five failures produced **no** increment in Limitador's
+  per-route `authorized_calls` while all 15 successes did. The **trigger is not
+  known**, and the 500 itself does not match the configured `deny` behaviour. It
+  reproduces (1 in 13 and 5 in 20 at ~105 s idle, 0 in 14 at 20 s, 0 in 20 on the
+  repeat) and it is not the model, not the client's TCP connection, and not the
+  `ext_proc` hop. It is also not deterministic: eight consecutive idle-gap requests
+  in the same run were clean.
 - Numbers measured from a pod, not through the demo console's Route. Re-measure
   through whatever path the demo actually uses — especially the 0.9 s single
   request, which is the figure the video would show.

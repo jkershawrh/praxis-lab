@@ -69,8 +69,10 @@ probe.out | awk -F, 'NR>1 && $3!=200 {print "non-200:", $0}'
 1. **Unique prompt per request.** llm-d-sc runs `LLM_D_SC_CACHE=exact`; a
    repeated prompt measures the cache. The script appends a suffix.
 2. **Warm up.** The first request after ~80 s idle can return
-   `500 Internal Server Error.` at the gateway (measured 9/16 in one burst).
-   The script sends one throwaway request and retries a 500 once.
+   `500 Internal Server Error.` at the gateway (measured 9/16 in one burst, 5/20
+   at 105 s gaps later, 0/20 on a repeat of that probe). It is Kuadrant's WASM
+   shim failing its gRPC call inside the gateway, not the model. The script sends
+   one throwaway request and retries a 500 once.
 3. **Trust the model, not the 200.** Borderline prompts can split pools under
    batching: "Design a cache." went `MEDIUM` 20/20 sequentially but split 34/26
    between the two models in one 32-concurrent burst. Record the response
