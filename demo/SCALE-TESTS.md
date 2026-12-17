@@ -243,10 +243,12 @@ exchange and vLLM records the same address, and the four connections the gateway
 held carried **seven `200 OK` completions** from the model between 05:46:15.991
 and 05:46:20.554 — the last a quarter-second before the model went quiet at
 05:46:20.810. No `UC`/`UF`/`UT` upstream flag appears anywhere in the collected
-access log. So the stall is on the far side of the gateway, between it and
-Praxis, or inside Praxis; 817–835 bytes were written toward Praxis on each held
-exchange, so the bodies left the gateway and the hop that dropped them cannot be
-named from these logs.
+access log. So the stall is on the far side of the gateway; 817–835 bytes were
+written toward Praxis on each held exchange, and Praxis's own log then shows it
+received none of them (`bytes already read: 0`, `peer closed connection without
+sending TLS close_notify`). The response was written and the connection was reset
+before it was read. See
+`install/overlays/rhgaudi3s2/evidence/2026-12-17-praxis-upstream.md`.
 
 What was moving instead was the gateway itself. It runs under an HPA (`min 1`,
 `max 10`, 80% CPU) and it churned across exactly this window: a replica at
@@ -257,13 +259,23 @@ replica at `10.128.0.63`, carrying 56% of the accelerator traffic, last served a
 6 s later**. The HPA then scaled 1 → 3 at 05:53 and back to 1 by 06:03. Nothing
 restarted, the node reported no pressure, `limited_calls` never moved.
 
-What it does **not** establish: which side of the gateway↔Praxis leg stalled
-(the byte counts fit either), or which of two mechanisms — a hung replica holding
-pooled connections, or endpoint removal racing connected clients — produced the
-hard failures. Five of the 16 `500`s and all 4 `502`s fall outside the one
-replica log that was collected, so those 9 have no hop attached. Nor a frequency
-(one occurrence in one run), nor that it is accelerator-specific rather than
-load-correlated: the CPU branch carried ~5% of the traffic and was never
+**The 242 seconds were not a timeout.** They are how long it took `.63` to be
+deleted. Each hold ended on an external event, to within a second: two on the
+client's `curl -m 180`, four on `.63`'s deletion (all four failing within 1.3 ms
+of each other, 5.8 s after the delete, 0.1 s before recovery). Praxis sets
+**no upstream read timeout in any of its four configs** and `retry: false`, so a
+dead-but-open connection is permanent — `.71`'s earlier deletion released nothing,
+and `.133` was healthy and available throughout without the pinned clients ever
+using it. A 30–60 s upstream timeout would have turned a four-minute whole-path
+stall into fast `504`s.
+
+What it does **not** establish: **why a replica that had served normally until
+05:46:20.810 stopped answering while its TCP stayed up.** That is the surviving
+question, and it is not reachable from what survives — the gateway pods are gone
+and their logs with them. Five of the 16 `500`s and all 4 `502`s fall outside the
+one replica log that was collected, so those 9 have no hop attached. Nor a
+frequency (one occurrence in one run), nor that it is accelerator-specific rather
+than load-correlated: the CPU branch carried ~5% of the traffic and was never
 exercised *during* the gap. It also does not join up with the idle-`500` family
 recorded in "Traps" — whether they share a cause is unknown.
 
