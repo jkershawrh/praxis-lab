@@ -60,7 +60,7 @@ sequenceDiagram
     S->>D: gRPC Classify
     D-->>S: 4 ranked labels + scores, no route field [M]
     S-->>P: label SIMPLE 0.9995 [M]
-    Note over P: PRAXIS_SEMANTIC_SELECTOR_MAP<br/>SIMPLE -> qwen25-3b-maas<br/>else -> granite-31-8b-maas [C]
+    Note over P: PRAXIS_SEMANTIC_SELECTOR_MAP<br/>SIMPLE -> qwen25-3b-maas<br/>MEDIUM/COMPLEX -> qwen3-14b-maas<br/>else -> granite-31-8b-maas [C]
     P->>P: body model := publishers/ai-models/models/qwen25-3b-maas<br/>X-Gateway-Model-Name := same [M]
     Note over P: router matches the CPU id exactly,<br/>everything else takes maas-accel,<br/>and both clusters are the same Service [C]
     P->>E: HTTPS 443, SNI = gateway svc<br/>Authorization := Bearer MAAS_API_KEY [C]

@@ -35,9 +35,14 @@ Deployment praxis-single :8080                      namespace: qs-factory
   │  1. POST /classify → Deployment classify-shim :8081
   │       └── gRPC :50051 → Service bakeoff-llm-d-sc.ai-models
   │           returns a label and a ranked list. It never sees a completion.
-  │  2. label → model id, from PRAXIS_SEMANTIC_SELECTOR_MAP:
-  │       SIMPLE → publishers/ai-models/models/qwen25-3b-maas        (CPU)
-  │       else   → publishers/ai-models/models/granite-31-8b-maas    (Intel accelerator)
+  │  2. label → model id, from PRAXIS_SEMANTIC_SELECTOR_MAP
+  │     (as applied 2026-12-17; re-apply this tenant to get it):
+  │       SIMPLE  → publishers/ai-models/models/qwen25-3b-maas       (CPU)
+  │       MEDIUM  → publishers/ai-models/models/qwen3-14b-maas       (Intel accelerator)
+  │       COMPLEX → publishers/ai-models/models/qwen3-14b-maas       (Intel accelerator)
+  │       else    → publishers/ai-models/models/granite-31-8b-maas   (Intel accelerator)
+  │     `else` in practice carries REASONING only: gibberish scores SIMPLE 0.987,
+  │     so there is no vague branch to fall into.
   │  3. overwrites the body's `model`, stamps X-Gateway-Model-Name,
   │     injects Authorization: Bearer <MaaS key> from secret/maas-api-key
   ▼  HTTPS :443, service CA verified
@@ -126,7 +131,7 @@ it.
 
 | Response | Body | Means | Source |
 |---|---|---|---|
-| `200` + chat completion | JSON | the whole path worked | measured here: 9 of 9 over three prompts, `SIMPLE` → `qwen25-3b-maas`, `MEDIUM` and `COMPLEX` → `granite-31-8b-maas` |
+| `200` + chat completion | JSON | the whole path worked | measured 2026-12-16: 9 of 9 over three prompts, `SIMPLE` → `qwen25-3b-maas`, `MEDIUM` and `COMPLEX` → `granite-31-8b-maas`. **Point in time** — the map changed on 2026-12-17 (MEDIUM and COMPLEX now both take the 14B) and the graded re-run is `../../overlays/rhgaudi3s2/evidence/2026-12-17-routing-matrix.md` |
 | `401` | **0 bytes**, ~0.1 s | not authenticated. Identical for a missing key, an expired key and a forged one — `www-authenticate: … realm="api-keys"` and `… realm="openshift-identities"`, `x-ext-auth-reason: Authentication required` | measured here |
 | `403` | JSON | authenticated, but your subscription or policy does not cover that model | documented in the lab, not reproduced here |
 | `404` `NR` `route_not_found` | 0 bytes, ~10–25 ms | no HTTPRoute matched: wrong path, or `X-Gateway-Model-Name` missing/unrecognised | measured here |

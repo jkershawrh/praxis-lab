@@ -1,17 +1,25 @@
 # Demo gateway config: Praxis selects, MaaS admits, pools compute.
 #
-# Two branches, two models, two pools -- deliberately. The classifier emits four
-# labels (SIMPLE, MEDIUM, COMPLEX, REASONING, all observed live at ~0.999
-# confidence), but a demo that makes one point does not need four tiers:
+# Four labels, three models, and this file is the same for every host: which
+# label maps to which model lives in PRAXIS_SEMANTIC_SELECTOR_MAP (an env var in
+# ../praxis-single.yaml), not here. As applied on rhgaudi3s2 on 2026-12-17:
 #
-#   SIMPLE        -> qwen25-3b-maas      CPU pool          cheap, always on
-#   everything else -> granite-31-8b-maas Intel accelerator  what can serve anything
+#   SIMPLE   -> qwen25-3b-maas       CPU pool           cheap, always on
+#   MEDIUM   -> qwen3-14b-maas       Intel accelerator  fastest model on the node
+#   COMPLEX  -> qwen3-14b-maas       Intel accelerator  same card, more headroom
+#   else     -> granite-31-8b-maas   Intel accelerator  REASONING, by default
 #
-# `else` absorbs MEDIUM, COMPLEX, REASONING and a missing/degraded label, so the
-# degraded path and the hard path are the same path -- which is the honest
-# default: when you do not know how hard a prompt is, send it where it can be
-# answered. Adding the middle tiers later is a one-line change to the map, not a
-# redesign (see ../README.md "Widening to four tiers").
+# Two things this file used to claim, both since measured false:
+#
+#   "`else` absorbs MEDIUM, COMPLEX, REASONING and a degraded label." It never
+#   absorbed a *vague* label: the shim emits one of four labels even for
+#   gibberish (SIMPLE at 0.987). The genuine degraded path is
+#   PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL, and its trigger is the classifier
+#   being unreachable. See overlays/rhgaudi3s2/evidence/2026-12-17-routing-matrix.md.
+#
+#   "Which accelerator model answers is carried by the model id in the body."
+#   True, but not client-controlled: model_selection runs in auto_route and
+#   overwrites the body `model`, so nobody can pin a model through praxis.
 #
 # Two changes relative to spike/semantic-routing/praxis/single.yaml:
 #
@@ -21,7 +29,7 @@
 #      copies the body `model` into X-Gateway-Model-Name verbatim
 #      (migration/maas-enablement-investigation.md, Step 13).
 #
-#        PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=publishers/ai-models/models/qwen25-3b-maas,else=publishers/ai-models/models/granite-31-8b-maas
+#        PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=…/qwen25-3b-maas,MEDIUM=…/qwen3-14b-maas,COMPLEX=…/qwen3-14b-maas,else=…/granite-31-8b-maas
 #        PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL=publishers/ai-models/models/granite-31-8b-maas
 #
 #   2. The clusters point at the MaaS gateway instead of the predictor Services,
@@ -69,10 +77,11 @@ filter_chains:
         header: X-Gateway-Model-Name
 
   # 2. Route on the selected id. Only the CPU model needs a header-qualified
-  #    rule; every other label and a missing stamp take the accelerator cluster,
-  #    because the body model carries the 8B-vs-14B distinction if one is ever
-  #    added. A missing header is the degraded path, and it degrades toward the
-  #    cluster that can serve anything.
+  #    rule; every other label and a missing stamp take the accelerator cluster.
+  #    That cluster rule is deliberately coarse: both clusters point at the same
+  #    Service, and the 8B-vs-14B distinction is carried by the body model, not
+  #    by the endpoint. A missing header is the degraded path, and it degrades
+  #    toward the cluster that can serve anything.
   - name: model-routing
     filters:
       - filter: router

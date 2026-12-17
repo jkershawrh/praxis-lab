@@ -61,6 +61,18 @@ spec:
                   value: qwen25-3b-maas
                 - name: ACCEL_MODEL
                   value: granite-31-8b-maas
+                # MEDIUM is pinned to the 14B on this host (2026-12-17): it is
+                # the fastest model here at 59-62 tok/s, and the 8B it replaces
+                # is slower and weaker. Set to the same value as ACCEL_MODEL to
+                # collapse the branch again.
+                - name: MEDIUM_MODEL
+                  value: qwen3-14b-maas
+                # COMPLEX follows MEDIUM onto the 14B (2026-12-17). The two
+                # labels are kept as separate env vars even though they hold the
+                # same model, so that moving one without the other is a one-line
+                # change and the canary still knows which branch moved.
+                - name: COMPLEX_MODEL
+                  value: qwen3-14b-maas
               resources:
                 requests:
                   cpu: 50m

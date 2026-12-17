@@ -224,12 +224,26 @@ Files:
 | `maas-model-qwen3-14b.yaml` | optional third model, unapplied — see "Widening to four tiers" |
 
 The selector map that goes with that config (baked into
-`install/base/praxis-single.yaml`, not the file):
+`install/base/praxis-single.yaml`, not the file). Two-model shape first, which is
+what this README describes; the host overlay on `rhgaudi3s2` adds the middle
+tiers below it:
 
 ```
 PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=publishers/ai-models/models/qwen25-3b-maas,else=publishers/ai-models/models/granite-31-8b-maas
 PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL=publishers/ai-models/models/granite-31-8b-maas
 ```
+
+What `base/` actually carries since 2026-12-17, because both tenants render it
+and the four-tier map is the one that has been graded end to end:
+
+```
+PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=…/qwen25-3b-maas,MEDIUM=…/qwen3-14b-maas,COMPLEX=…/qwen3-14b-maas,else=…/granite-31-8b-maas
+```
+
+`else` carries REASONING in practice — the shim never returns a vague label, even
+for gibberish — and a client cannot pin a model, because `model_selection` runs
+in `auto_route` and overwrites the body `model`. Both are measured in
+`install/overlays/rhgaudi3s2/evidence/2026-12-17-routing-matrix.md`.
 
 Deployment is the install bundle:
 

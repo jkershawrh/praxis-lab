@@ -17,10 +17,15 @@
 # the CronJob uses (`install/base/cronjob-verify-e2e.yaml`); interactive runs
 # default to reporting only, because a human is reading the table.
 #
-#   CPU_MODEL   model the SIMPLE branch must resolve to
-#   ACCEL_MODEL model every other branch must resolve to
+#   CPU_MODEL     model the SIMPLE branch must resolve to
+#   MEDIUM_MODEL  model the MEDIUM branch must resolve to, when the map pins one.
+#                 Defaults to ACCEL_MODEL, so a map without a MEDIUM key behaves
+#                 exactly as before.
+#   COMPLEX_MODEL model the COMPLEX branch must resolve to, when the map pins
+#                 one. Same default rule as MEDIUM_MODEL.
+#   ACCEL_MODEL   model every other branch must resolve to
 #
-# Both are set in the CronJob's env and must match PRAXIS_SEMANTIC_SELECTOR_MAP
+# All are set in the CronJob's env and must match PRAXIS_SEMANTIC_SELECTOR_MAP
 # on the deployment. If someone changes the selector map, this check fails —
 # which is the intended signal, not a false alarm.
 
@@ -30,6 +35,8 @@ SHIM=http://classify-shim.agma-spike.svc.cluster.local:8081/classify
 ASSERT=${ASSERT:-0}
 CPU_MODEL=${CPU_MODEL:-qwen25-3b-maas}
 ACCEL_MODEL=${ACCEL_MODEL:-granite-31-8b-maas}
+MEDIUM_MODEL=${MEDIUM_MODEL:-$ACCEL_MODEL}
+COMPLEX_MODEL=${COMPLEX_MODEL:-$ACCEL_MODEL}
 failures=0
 
 label_of() {
@@ -59,10 +66,17 @@ run() {
 
   [ "$ASSERT" = "1" ] || return 0
 
-  # SIMPLE is the only branch pinned to the CPU pool. Everything else — the
-  # expensive labels and the no-signal fallback — goes to the accelerator.
+  # SIMPLE is the only branch pinned to the CPU pool. MEDIUM and COMPLEX differ
+  # only when the selector map pins them explicitly (as rhgaudi3s2 does, both to
+  # the 14B). Everything else — REASONING and the no-signal fallback — goes to
+  # the model ACCEL_MODEL names.
   code=${meta%% *}
-  if [ "$label" = "SIMPLE" ]; then expected=$CPU_MODEL; else expected=$ACCEL_MODEL; fi
+  case "$label" in
+    SIMPLE)  expected=$CPU_MODEL ;;
+    MEDIUM)  expected=$MEDIUM_MODEL ;;
+    COMPLEX) expected=$COMPLEX_MODEL ;;
+    *)       expected=$ACCEL_MODEL ;;
+  esac
 
   if [ "$code" != "200" ]; then
     printf 'FAIL %-10s http %s, wanted 200\n' "$tag" "${code:-none}"

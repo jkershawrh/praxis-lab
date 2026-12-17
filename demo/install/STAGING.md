@@ -390,16 +390,25 @@ a card briefly and was withdrawn; it cannot run on this accelerator at all, see
 
 ```
 PRAXIS_SEMANTIC_SELECTOR_URL=http://classify-shim:8081/classify
-PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=publishers/ai-models/models/qwen25-3b-maas,else=publishers/ai-models/models/granite-31-8b-maas
+PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=…/qwen25-3b-maas,MEDIUM=…/qwen3-14b-maas,COMPLEX=…/qwen3-14b-maas,else=…/granite-31-8b-maas
 MAAS_API_KEY=<from Secret>
 ```
 
-Both branches were measured end to end through `port-forward`:
+**The map in that tenant is one revision behind `agma-spike`** as of
+2026-12-17: `qs-factory` renders the same `base/`, but it is a separate
+`oc apply -k demo/install/factory` and had not been re-applied when this line was
+written, so it still had `SIMPLE` + `else`. Until it is re-applied, a COMPLEX
+prompt in `qs-factory` still goes to the 8B, and the group would draw the wrong
+conclusion from it. The re-apply is one command and is the first item in the
+handoff list at the end of this file.
+
+Both branches were measured end to end through `port-forward` on that earlier
+map, and are kept as the shape of a valid result rather than as current latency:
 
 | prompt | routed to | result |
 |---|---|---|
 | trivial (`reply with exactly: ready`) | `qwen25-3b-maas` | `200`, 0.91–1.37 s |
-| COMPLEX (microservices design) | `granite-31-8b-maas` | `200`, 1.78 s |
+| COMPLEX (microservices design) | `granite-31-8b-maas` | `200`, 1.78 s — **now 14B, see below** |
 
 The selector **overrides** whatever `model` the client sends: a trivial prompt
 that asked for `granite` still answered from `qwen`. That is the design, not a
@@ -521,24 +530,46 @@ conclusion does not change; the gap is larger than this file said yesterday.)
 model.** Patch the map on `qs-factory/praxis-single` and roll it out (~30 s):
 
 ```
-PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=publishers/ai-models/models/qwen25-3b-maas,else=publishers/ai-models/models/granite-31-8b-maas
+PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=publishers/ai-models/models/qwen25-3b-maas,MEDIUM=publishers/ai-models/models/qwen3-14b-maas,COMPLEX=publishers/ai-models/models/qwen3-14b-maas,else=publishers/ai-models/models/granite-31-8b-maas
 PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL=publishers/ai-models/models/granite-31-8b-maas
 ```
 
 Names use the publisher-path form — the same string `x-gateway-model-name`
-returns, and the form the gateway routes match. The map the six models suggest,
-if the group wants the tiers to mean something:
+returns, and the form the gateway routes match. **This is the map now applied**
+on `agma-spike` (2026-12-17, generation 17), not a suggestion, and it is the one
+the graded matrix in `overlays/rhgaudi3s2/evidence/2026-12-17-routing-matrix.md`
+passes 10 of 10:
 
-| tier | model | why |
+| tier | model | why this and not the alternative |
 |---|---|---|
-| SIMPLE | `qwen25-3b-maas` | ~1 s answers at 12 tok/s, and nothing else is close |
+| SIMPLE | `qwen25-3b-maas` | ~1 s answers at 12 tok/s, and nothing else is close on cost |
 | MEDIUM | `qwen3-14b-maas` | 59–62 tok/s — the fastest model here, on one card |
-| COMPLEX | `qwen3-coder-30b-a3b-maas` | strongest at code, 42–45 tok/s |
-| REASONING | `qwen3-30b-thinking-maas` | the only one that thinks out loud, 28 tok/s |
-| VAGUE | `granite-31-8b-maas` | the incumbent with the most mileage on it |
+| COMPLEX | `qwen3-14b-maas` | the coder was the first choice and lost on evidence: the classifier labels *complexity*, not *domain*, so complex prose would have been misfiled onto a code-tuned model. The 14B is the strongest general model on the node |
+| REASONING | `granite-31-8b-maas` | still `else`, and this is a **known gap**, not a decision. See below |
+| VAGUE | — | does not occur. Gibberish scores SIMPLE 0.987; `else` therefore carries REASONING only |
 
-That is a suggestion, not a commit: the current map is unchanged and points
-SIMPLE at the 3B and everything else at the 8B.
+Two things this table used to get wrong, both corrected by measurement:
+
+- **COMPLEX was on the 8B.** `else` was written when the 8B *was* the only
+  accelerator model, so "everything else → 8B" was right then. Adding the 14B
+  and the coder inverted it without anyone rewriting `else`, which left the two
+  hardest tiers on the smallest accelerator model while MEDIUM got the best.
+- **VAGUE is not a label the shim emits.** The fallback is
+  `PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL`, and its trigger is the classifier
+  being unreachable — verified by scaling `classify-shim` to 0, which answered
+  from the 8B in 1.25 s.
+
+**Why REASONING is not on the thinking model yet.** Two reasons, both measured
+in the matrix run. First, praxis runs `model_selection` in `auto_route` and
+overwrites the body `model`, so a client cannot pin a model — asking for
+`qwen3-30b-thinking-maas` by name on a SIMPLE prompt still answered from the 3B.
+Routing REASONING to the thinking model would therefore force it on every
+reasoning-shaped prompt with no opt-out. Second, the thinking model returns
+`message.content: null` when reasoning consumes the whole `max_tokens`, and
+praxis relays the body verbatim, so a client asking for 128 tokens gets a null
+instead of a short answer. Deciding that contract is a precondition, not a
+detail. Meanwhile the model holds a card the router never uses — which is the
+open card question, stated at the end of this file.
 
 **2. Promote a model that is already running but invisible to MaaS.** There is
 now nothing to promote: the five candidates this section used to list were all
@@ -654,13 +685,53 @@ unregistered model. Also note that `uri: pvc://<claim>` mounts the claim at
 `/mnt/models` and hands vLLM `--model=/mnt/models`, so the `config.json` has to be
 at the claim **root**, not one directory down.
 
+## What is left, in order
+
+Four things, and the first one is a single command.
+
+**1. Re-apply `qs-factory` so its map matches `agma-spike`.** It renders the same
+`base/` but is applied separately, so it is one revision behind:
+
+```
+oc apply -k demo/install/factory && oc -n qs-factory rollout status deploy/praxis-single
+```
+
+Until this runs, COMPLEX prompts in the group's own tenant still go to the 8B.
+That is the difference between "the routing strategy is in place" and "it is in
+place in the tenant nobody tested".
+
+**2. Decide the REASONING tier, and with it the card question.** Three facts now
+sit side by side and only a decision can reconcile them:
+
+- `qwen3-30b-thinking-maas` holds a Gaudi card and receives **no** praxis traffic
+  (REASONING takes `else` → the 8B).
+- The granite pair holds **two** cards and its only router traffic is REASONING.
+- praxis cannot be asked for a specific model (`auto_route` overwrites `model`),
+  so "leave it to the client" is not available through the praxis path.
+
+The options are: map REASONING to the thinking model and drop the granite pair
+to one replica (net −1 card, and the thinking card starts earning); map
+REASONING to the thinking model and keep both granite replicas (no card freed,
+but no tier is wrong); or leave REASONING on the 8B and treat the thinking model
+as direct-gateway-only, in which case its card is pure demonstration.
+
+**3. The vision model, in its own window.** `overlays/rhgaudi3s2/
+models-qwen3-vl-8b.yaml` is reviewed and unapplied. Its five activation steps are
+at the top of the file. It wants a separate window from any routing change: if
+the first vision-encoder load misbehaves, that should not be tangled up with a
+map edit.
+
+**4. Rotate the `kubeadmin` password.** It has appeared in session history. Not a
+routing item, but it is the one item on this list with a security clock on it.
+
 ## Deferred until after staging
 
 HA and PDBs, autoscaling (`ai-models` holds no HPA at all since the stale 14B one
 was deleted on 2026-12-17; the HPAs elsewhere scale on CPU, which is not an
 inference signal), per-tenant identity and cost attribution, streaming, and
-anything above 128 concurrent. `--max-num-seqs` tuning is no longer deferred —
-16 → 32 on the 14B is proposed and waiting on a restart window.
+anything above 128 concurrent. `--max-num-seqs` tuning is no longer deferred: 32
+on the 14B is applied and measured, and 16 parallel requests complete in 2.9 s
+wall because of it.
 
 ## Verification
 
