@@ -1,0 +1,79 @@
+# A larger CPU model for the SIMPLE branch: granite-3.1-8B on CPU.
+#
+# Why this exists: the SIMPLE branch is served by qwen2.5-3B on CPU, not on an
+# accelerator -- `qwen25-3b-maas` runs vllm-cpu with 8 CPU / 24Gi. So "a bigger
+# CPU model" is a like-for-like upgrade of that branch, not new accelerator
+# load. Measured on 2026-12-17, SIMPLE answers in 0.86 s from the 3B; expect
+# roughly 2-3x that from an 8B on the same core count.
+#
+# Every number below is copied from `ai-models/granite-31-8b-cpu`, an
+# InferenceService that has been Ready on this node since 2026-12-11
+# (8 CPU / 44Gi request, 32 CPU / 52Gi limit, 8192 context, 8 sequences). That
+# object cannot be registered with MaaS as-is -- MaasModelRef.modelRef.kind is
+# an enum of LLMInferenceService | ExternalModel -- which is why this is a
+# second object serving the same modelcar rather than a pointer to it.
+#
+# Node headroom at the time of writing: 287.5 cores allocatable, 253.9
+# requested (~88%), 33.6 free; 1337Gi memory free. This pod takes 8 cores of
+# that 33.6.
+#
+# Not a copy of the 3B's tuning: --gpu-memory-utilization is dropped (it is a
+# CPU-only vLLM knob for paged-attention size on the 3B config) and the context
+# is raised to 8192 to match the proven 8B CPU config.
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceService
+metadata:
+  name: granite-31-8b-cpu-maas
+  namespace: ai-models
+spec:
+  model:
+    name: granite-31-8b-cpu-maas
+    uri: oci://registry.redhat.io/rhelai1/modelcar-granite-3-1-8b-lab-v2:1.5-1747378709
+  replicas: 1
+  router:
+    gateway:
+      refs:
+        - name: maas-default-gateway
+          namespace: openshift-ingress
+    route: {}
+  template:
+    containers:
+      - name: main
+        image: registry.redhat.io/rhaii/vllm-cpu-rhel9@sha256:578e9946e60a14596185937f6a083c1d42f3cff343b18648090b9ac80691d2e0
+        args:
+          - --dtype=bfloat16
+          - --enforce-eager
+          - --enable-prefix-caching
+          - --max-model-len=8192
+          - --max-num-seqs=8
+          # Present on both registered models and on the CPU 3B: it makes vLLM
+          # include token usage in the reply, which is what MaaS meters.
+          - --enable-force-include-usage
+        resources:
+          requests:
+            cpu: "8"
+            memory: 44Gi
+          limits:
+            cpu: "32"
+            memory: 52Gi
+        volumeMounts:
+          - name: shm
+            mountPath: /dev/shm
+    volumes:
+      - name: shm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 8Gi
+---
+# Without this, the model is served but not sellable: the gateway's
+# `gateway-default-deny` TokenRateLimitPolicy has `limits: null`, so a model
+# with no MaaS registration is refused rather than passed through.
+apiVersion: maas.opendatahub.io/v1alpha1
+kind: MaaSModelRef
+metadata:
+  name: granite-31-8b-cpu-maas
+  namespace: ai-models
+spec:
+  modelRef:
+    kind: LLMInferenceService
+    name: granite-31-8b-cpu-maas

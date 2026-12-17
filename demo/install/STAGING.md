@@ -298,7 +298,9 @@ its duration, and a 429 still means something specific:
 | Component | Requests | Limits | Notes |
 |---|---|---|---|
 | `qwen25-3b-maas` (CPU) | 8 CPU, 24Gi | 48 CPU, 32Gi | The 8-core request is what blocks a second replica |
-| `granite-31-8b-maas` | 1 CPU, 32Gi, 1 accelerator (overlay; base declares 4 CPU) | 16 CPU, 64Gi, 1 accelerator | 8 cards allocatable on this node, **3 free** as of 2026-12-17 (see below); the pair holds 2, and `granite-31-8b-accel-predictor` holds a third. A second replica only fits because the CPU *request* drops to 1 on a 98%-requested node |
+| `granite-31-8b-cpu-maas` (CPU) | 8 CPU, 44Gi | 32 CPU, 52Gi | Added 2026-12-17. Requests the same 8 cores as the 3B, so it is a like-for-like swap for the SIMPLE branch, not new load |
+| `granite-31-8b-maas` | 1 CPU, 32Gi, 1 accelerator (overlay; base declares 4 CPU) | 16 CPU, 64Gi, 1 accelerator | 8 cards allocatable on this node, **2 free** as of 2026-12-17 (see below); the pair holds 2, and `granite-31-8b-accel-predictor` holds a third. A second replica only fits because the CPU *request* drops to 1 on a 98%-requested node |
+| `qwen3-coder-30b-a3b-maas` | 4 CPU, 64Gi, 1 accelerator | 32 CPU, 128Gi, 1 accelerator | Added 2026-12-17, holds the sixth card. 61 GB of weights on a 120Gi claim in `ai-models`; `--max-model-len=16384 --max-num-seqs=2` |
 | `praxis-single` | 100m, 128Mi | 2 CPU, 512Mi | Measured ~10 millicores at 128 concurrent |
 | `classify-shim` | 50m, 128Mi | 500m, 256Mi | ~130–200 rps capacity, ~10–14× the tuned CPU pool |
 
@@ -318,6 +320,13 @@ holders are granite ×3, and one each for `llama-31-8b-accel-predictor` and
 False` and holds **no** card — its two replicas are `Pending` on a node-affinity
 mismatch, which is unrelated to accelerator capacity and should not be cited as
 evidence of starvation.
+
+**Two additions later the same day** took 0 of the CPU cards and 1 of the Gaudi
+ones: `granite-31-8b-cpu-maas` runs on CPU, and `qwen3-coder-30b-a3b-maas` holds
+the sixth card. So the line above is one step behind reality — **5 of 8 held, 2
+free** as of the end of 2026-12-17. A Gemma-4 26B attempt took the sixth card
+briefly and was withdrawn; it cannot run on this accelerator at all, see
+`overlays/rhgaudi3s2/evidence/2026-12-17-gemma-26b-unsupported.md`.
 
 ## Handoff: the `qs-factory` stack, verified 2026-12-17
 
@@ -399,12 +408,32 @@ the window fails too. Wait ~2 s, or retry with a short backoff.
 
 ### Changing models
 
-MaaS currently registers **two** models, and both subscriptions cover exactly
-those two: `ai-models/qwen25-3b-maas` and `ai-models/granite-31-8b-maas`. That
-makes a model change one of three jobs, in ascending cost.
+MaaS currently registers **four** models, and both subscriptions cover exactly
+those four:
 
-**1. Re-point the classifier — cheapest, and still only the two models.** Patch
-the map on `qs-factory/praxis-single` and roll it out (~30 s):
+| registered model | params | runs on | added |
+|---|---|---|---|
+| `ai-models/qwen25-3b-maas` | 3B | CPU, `vllm-cpu` | original |
+| `ai-models/granite-31-8b-maas` | 8B | 2 × Gaudi | original |
+| `ai-models/granite-31-8b-cpu-maas` | 8B | CPU, `vllm-cpu` | 2026-12-17 |
+| `ai-models/qwen3-coder-30b-a3b-maas` | 30B MoE / 3B active | 1 × Gaudi | 2026-12-17 |
+
+The declarative home for the added pair is `models-cpu-8b.yaml` and
+`models-qwen3-coder.yaml` in the overlay, with the access set in
+`models-access.yaml`. Adding a model there and running `oc apply -k` is the
+whole job; the four objects cannot be applied one at a time and still work,
+because a model without its access entry is refused rather than served.
+
+Measured, so nobody mistakes the 8B for an upgrade: on CPU it generates
+**2.0–2.2 tok/s against the 3B's 7.2–8.0** (same 8-core request, ~2× the cores
+actually used). The SIMPLE branch therefore still points at the 3B. Anything
+latency-sensitive should not be moved to the CPU 8B; the group can name it
+explicitly.
+
+That makes a model change one of three jobs, in ascending cost.
+
+**1. Re-point the classifier — cheapest, and it works for any registered
+model.** Patch the map on `qs-factory/praxis-single` and roll it out (~30 s):
 
 ```
 PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=publishers/ai-models/models/qwen25-3b-maas,else=publishers/ai-models/models/granite-31-8b-maas
@@ -412,7 +441,10 @@ PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL=publishers/ai-models/models/granite-31-8b
 ```
 
 Names use the publisher-path form — the same string `x-gateway-model-name`
-returns, and the form the gateway routes match.
+returns, and the form the gateway routes match. A sensible four-tier map once
+the group starts using the big model:
+`SIMPLE=qwen25-3b-maas, else=granite-31-8b-maas`, with COMPLEX/REASONING sent to
+`qwen3-coder-30b-a3b-maas` by name rather than by default.
 
 **2. Promote a model that is already running but invisible to MaaS.** Five
 `InferenceService`s in `ai-models` are `Ready` with no `MaasModelRef`:
@@ -421,22 +453,47 @@ returns, and the form the gateway routes match.
 hold accelerator cards, so promoting either costs **no new capacity**. It takes:
 
 - a `MaasModelRef` in `ai-models` referencing the workload;
-- adding that model to `maassubscription/maas-unlimited` `.spec.modelRefs` —
-  a model outside the subscription is not served;
+- adding that model to `maassubscription/maas-unlimited` **and** `maas-metered`
+  `.spec.modelRefs` — a model outside the subscription is not served;
+- adding it to `maasauthpolicy/maas-demo-access`, or the call is a `403`;
 - then the selector map may name it.
+
+Note what a plain `InferenceService` cannot do: `MaasModelRef.modelRef.kind` is
+an enum of exactly `LLMInferenceService | ExternalModel`, so an existing
+`InferenceService` is not registrable in place. Serving the same model through
+MaaS means a second object of kind `LLMInferenceService` — which is why the CPU
+8B is `granite-31-8b-cpu-maas` and not a pointer at the Ready
+`granite-31-8b-cpu`.
 
 Expect a new `maas-trlp-<model>` TokenRateLimitPolicy; check that it exists. The
 Gateway-level `gateway-default-deny` TRLP has no limits at all, so a model with
 no allow rule is refused rather than silently served.
 
-**3. Add a genuinely new model.** Needs a card (3 free as of 2026-12-17) plus
-whatever the workload itself wants, and then both steps from (2).
+**3. Add a genuinely new model.** Needs a card (**2 free** as of the end of
+2026-12-17) plus whatever the workload itself wants, and then both steps from
+(2).
+
+Before spending a card on any candidate, read two things out of its
+`config.json`: the architecture must be in the image's `vllm/model_executor/models`,
+and **every attention head width must be ≤ 256**. The second check is not
+cosmetic — Gemma-4 26B declares `global_head_dim: 512` and the HPU PagedAttention
+backend raises at engine start, unfixable by arguments (full record:
+`overlays/rhgaudi3s2/evidence/2026-12-17-gemma-26b-unsupported.md`). Qwen3-Coder's
+`head_dim` is 128, which is why it works.
 
 Two constraints that outlive any swap: each MaaS model gets its own HTTPRoute
 with fixed paths (`/ai-models/<model>/v1/chat/completions`, or
 `X-Gateway-Model-Name: publishers/ai-models/models/<model>` with `/v1/…`), so a
 path hardcoded for one model breaks on the swap; and `rhxintel-loan/gemma-4-26b-tdx`
 is `Ready: False`, so it is not a candidate despite appearing in the namespace.
+
+A third, learned the hard way: weights must be reachable from the namespace the
+`MaaSModelRef` lives in. A pod can only mount PVCs from its own namespace, so a
+weight claim owned by another namespace means either a copy (`qwen3-coder-weights`
+in `ai-models` is one, 61 GB pulled over HTTP from `rhxintel-loan`) or an
+unregistered model. Also note that `uri: pvc://<claim>` mounts the claim at
+`/mnt/models` and hands vLLM `--model=/mnt/models`, so the `config.json` has to be
+at the claim **root**, not one directory down.
 
 ## Deferred until after staging
 

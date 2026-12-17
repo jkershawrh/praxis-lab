@@ -1,0 +1,103 @@
+# A 30B coding model on one Gaudi card.
+#
+# The ask was "17-32B on Gaudi". Qwen3-Coder-30B-A3B is a mixture-of-experts
+# with 30B total and ~3B active per token, so decode cost tracks the 3B while
+# quality tracks the 30B. head_dim is 128, which matters: the HPU PagedAttention
+# backend on this vLLM build accepts head sizes up to 256 only, and that limit
+# is what made the Gemma-4 attempt impossible (its global_head_dim is 512 --
+# see evidence/2026-12-17-gemma-26b-unsupported.md). 128 is unremarkable.
+#
+# WHY A COPY OF THE WEIGHTS EXISTS
+#
+# The weights already on this machine, at `rhxintel-loan/qwen3-coder-weights`
+# (RWX NFS, 61 GB, `Qwen3-Coder-30B-A3B-Instruct/` verified complete on
+# 2026-12-17). A pod can only mount PVCs from its own namespace, and the two
+# namespaces here are fixed: a MaaSModelRef resolves `modelRef.name` inside its
+# own namespace, so the LLMInferenceService has to live in `ai-models`, while
+# the loaner copy lives in `rhxintel-loan`. The claim below is therefore a
+# second copy, pulled over HTTP from a read-only httpd in the loaner namespace
+# (61 GB at ~114 MB/s, about twenty minutes, one time).
+#
+# The copy also fixes a layout problem. With `uri: pvc://<claim>` KServe mounts
+# the claim at /mnt/models and invokes vLLM with `--model=/mnt/models`, so the
+# config.json has to sit at the claim *root*. The loaner copy has it one level
+# down, in `Qwen3-Coder-30B-A3B-Instruct/`. The job that populated this claim
+# flattened it.
+#
+# The args are the ones `rhxintel-loan/tca-qwen3-coder-candidate` already
+# carried for this exact model on this exact image -- a tuned 1-card spec that
+# was built for a benchmark but never served traffic. --max-num-seqs=2 is
+# deliberately small: 16384 context on one card spends most of the KV budget,
+# and a research group's first question is quality, not concurrency.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qwen3-coder-weights
+  namespace: ai-models
+spec:
+  accessModes:
+    - ReadWriteMany
+  storageClassName: nfs-storage
+  resources:
+    requests:
+      storage: 120Gi
+---
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceService
+metadata:
+  name: qwen3-coder-30b-a3b-maas
+  namespace: ai-models
+spec:
+  model:
+    name: qwen3-coder-30b-a3b-maas
+    uri: pvc://qwen3-coder-weights
+  replicas: 1
+  router:
+    gateway:
+      refs:
+        - name: maas-default-gateway
+          namespace: openshift-ingress
+    route: {}
+  template:
+    containers:
+      - name: main
+        image: registry.redhat.io/rhaii/vllm-gaudi-rhel9@sha256:f44bd360c45f3cd025491cfe608514263a1d00f8a6a5b6cc7ef9df31da749efd
+        args:
+          - --dtype=bfloat16
+          - --max-model-len=16384
+          - --max-num-seqs=2
+          # Required by MaaS: the gateway meters completion tokens from the
+          # reply's usage block, and without this vLLM omits it for some
+          # requests. Every registered model on this cluster carries it.
+          - --enable-force-include-usage
+        resources:
+          requests:
+            cpu: "4"
+            habana.ai/gaudi: "1"
+            memory: 64Gi
+          limits:
+            cpu: "32"
+            habana.ai/gaudi: "1"
+            memory: 128Gi
+        volumeMounts:
+          - name: shm
+            mountPath: /dev/shm
+          - name: habana-logs
+            mountPath: /var/log/habana_logs
+    volumes:
+      - name: shm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 16Gi
+      - name: habana-logs
+        emptyDir: {}
+---
+apiVersion: maas.opendatahub.io/v1alpha1
+kind: MaaSModelRef
+metadata:
+  name: qwen3-coder-30b-a3b-maas
+  namespace: ai-models
+spec:
+  modelRef:
+    kind: LLMInferenceService
+    name: qwen3-coder-30b-a3b-maas

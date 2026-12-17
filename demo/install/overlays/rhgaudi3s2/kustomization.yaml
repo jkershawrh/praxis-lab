@@ -6,6 +6,11 @@ kind: Kustomization
 # not exist or belong to another NUMA node — check host-facts.md first.
 resources:
   - ../../base
+  # Model additions for this host. Kept out of base/ because both carry an
+  # accelerator count, which base/ is not allowed to know (see base/kustomization.yaml).
+  - models-cpu-8b.yaml
+  - models-qwen3-coder.yaml
+  - models-access.yaml
 
 # The local registry is a property of the cluster, not of the demo. Pinning the
 # digest is the point: `:spike` is a mutable tag and staging must be able to
