@@ -291,6 +291,23 @@ than load-correlated: the CPU branch carried ~5% of the traffic and was never
 exercised *during* the gap. It also does not join up with the idle-`500` family
 recorded in "Traps" — whether they share a cause is unknown.
 
+**What has changed since (2026-12-17).** The unanswerable part was never the
+absence of a hypothesis, it was that the evidence died with the pod. Two changes
+address that, and one closes the capacity failure that *did* remove the ingress:
+
+- The gateway access log and Authorino's authorization log are now archived off
+  the pod (`install/overlays/rhgaudi3s2/podlog-archiver.yaml`, tested against a
+  replica deletion), so the next quiet replica will have its log.
+- The gateway runs **two** replicas with a PDB (`maxUnavailable: 1`) and a
+  `preStop` drain. Measured: 60 s of continuous load across a replica deletion ->
+  60/60 `200`, where the same action at 05:50:16 produced 4 x `502`. Caveat: this
+  is a single-node cluster, so a full node drain now stops at the second replica
+  instead of silently removing the ingress.
+- Per-request Authorino counters are **not** obtainable on this build; the CR
+  flag sets `--deep-metrics-enabled` but no `auth_server_*` series are exported,
+  and `spec.metrics.port` breaks the operator. The archived log pair replaces it.
+  Details in `install/overlays/rhgaudi3s2/evidence/2026-12-17-praxis-upstream.md`.
+
 **An earlier note in this file drew the opposite conclusion** — that the requests
 never reached the model, argued from vLLM's `Running: N reqs` engine stats going
 silent. That was wrong: the engine prints those only while busy, so an engine
@@ -772,31 +789,59 @@ turn the inferences above into measurements, and both come from the model's own
    EnvoyFilter sets **`failure_mode_allow: true`** with `message_timeout: 300s`, so
    a failure there makes Envoy *allow the request through* — it cannot produce a
    500. (The visible cost of that hop failing is unbilled tokens.) This is a
-   stronger refutation than the on-record one ("Praxis logged 0 lines", which only
-   showed Praxis was silent, and Praxis is merely the client).
+   stronger refutation than the on-record one ("Praxis logged 0 lines", which
+   proves nothing at all — Praxis writes no line for a request it answers
+   successfully either, so its silence carries no information).
 
-   **What is still unknown: the trigger.** Idleness alone is not
-   deterministic — with the CronJob suspended, eight consecutive 105 s-gap requests
-   after `13:52:48` all returned 200, the 20-request run 2 that followed
-   (`14:10`–`14:43`, CronJob re-enabled) returned **0 failures**, and the 64-request
-   burst run returned **0**. The auth side is
-   not observable *as configured*: the Authorino CR has `spec.metrics: {}`, which
-   exposes controller-runtime families only — no per-request counter, no gRPC
-   listener rate. So whether it saw the call, and *how* it failed, cannot be read
-   today. Authorino does support a `spec.metrics.deep` mode that adds per-request
-   auth-server counters; it is **not enabled and not tested here**, so it is a
-   possible next step, not evidence. **Why a 500 rather than a 403 is answered**
+   **The trigger is named, 2026-12-17: a gRPC `UNAVAILABLE` in the
+   authorization path.** Reproduced on the *second* attempt of the Dec 16 probe
+   recipe with the gateway and Authorino logs archived off the pod, so the failure
+   could finally be read instead of inferred. One request id ties three records
+   together: the gateway's local reply (`500`, 23 bytes, 206 ms,
+   `UPSTREAM_HOST: -` -- no upstream ever contacted), Authorino's
+   `"authorized":false, "response":"UNAVAILABLE", "object":{"code":14}` for the
+   same id, and the shim's `gRPC status code is not OK` 4 ms before the give-up.
+   Measured authorization latency, paired per request id across 70 requests:
+   **6.1–41.9 ms healthy, 197.2 ms on the failure** — against the shim's 200 ms
+   `auth-service` deadline. So the auth call eats its whole budget once, the shim
+   fails closed, and Praxis is never called. It is not a model warm-up and not the
+   missing upstream timeout.
+
+   **What is still unknown: why the auth call slows to 197 ms.** Idleness alone is
+   not deterministic — that run's attempt 1 followed ~8 minutes of idle and
+   succeeded in 34 ms, attempt 2 followed 105 s and failed; the earlier runs were
+   equally inconsistent (eight consecutive 105 s-gap requests all `200`; a
+   20-request run with 0 failures; a 64-request burst with 0; 5-in-20 on Dec 16,
+   1-in-70 today). The response object does not name which evaluator returned
+   `code 14`, and the 40 AuthConfigs are named `sha256`-style digests whose obvious
+   inputs (host, `host:port`) do not reproduce the names. A cold or half-closed
+   connection inside Authorino after idleness is the candidate, not a finding.
+
+   **No per-request Authorino counter exists on this build — tested, not assumed.**
+   `spec.metrics.deep: true` applies and sets `--deep-metrics-enabled`, and
+   `:8080/metrics` still exports only `controller_runtime_*`, `go_*`, `process_*`:
+   zero `auth_server_*` series, before and after driving a request through.
+   `spec.metrics.port` breaks the operator outright (`Duplicate value: "http"` on
+   `authorino-controller-metrics`, CR `Ready=False`). The flag's help text says
+   deep metrics are exported "when requested in the AuthConfig", and `v1beta2` and
+   `v1beta3` AuthConfigs have no `metrics` field — so it cannot be requested. The
+   archived log pair is the substitute and it was sufficient.
+
+   **Why a 500 rather than a 403 is answered**
    (2026-12-16, later the same day): `deny` *is* a local 500 — an induced auth
    outage returned 6 of 6 as `500` + the same 23 bytes + no upstream, 203–216 ms,
-   while a genuine denial is a `401` with a 0-byte body in 8 ms. The shape objection
-   is retired; the trigger is not. Evidence:
+   while a genuine denial is a `401` with a 0-byte body in 8 ms. Evidence:
    `install/overlays/rhgaudi3s2/evidence/2026-12-16-authorino-deny.md`.
 
    Practical rules, unchanged: **always warm up and retry a 500 once**, and never
    read a bare 23-byte 500 as the model failing under load.
 
    Raw material, verbatim, including what it does *not* establish:
-   `install/overlays/rhgaudi3s2/evidence/2026-12-16-idle-500.md`.
+   `install/overlays/rhgaudi3s2/evidence/2026-12-16-idle-500.md` (the original
+   record, whose "Praxis logged no request" inference is retired there and in the
+   newer file) and
+   `install/overlays/rhgaudi3s2/evidence/2026-12-17-idle-500-trigger.md` (the
+   correlation above, with the retired inference spelled out).
 
    **The shim has its own counters, and they are readable.** The gateway's admin
    port (15000, inside the `istio-proxy` container — no `curl` there, use bash

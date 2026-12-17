@@ -1,0 +1,283 @@
+# Keep the two logs that diagnose the open soak questions, past the life of the
+# pod that writes them.
+#
+# Both remaining questions are only answerable from logs that disappear:
+#
+#   * why a gateway replica went quiet mid-soak — Envoy writes its access log to
+#     the istio-proxy container's stdout, so deleting the pod deletes the answer
+#   * what triggers the idle `500` — Praxis writes no log line at all for that
+#     request, so the gateway access log (which carries the ext_authz outcome)
+#     and Authorino's authorization log are the only record that the request
+#     existed
+#
+# There is no log store on this cluster: no OpenShift Logging operator, no
+# LokiStack, no ClusterLogForwarder. Installing a stack to answer two questions
+# is heavier than the questions. So this is the smallest thing that survives a
+# pod: one reader that polls the pod log API and appends to a PVC.
+#
+# It is a poller, not a `follow` stream, on purpose. A follow stream reconnects
+# badly across pod restarts and cannot resume; polling `sinceTime` from the last
+# line already on disk resumes exactly, and the state file is the resume point.
+#
+# Read the archive with:
+#
+#   oc -n agma-spike exec deploy/podlog-archiver -- \
+#     sh -c 'ls -R /archive; tail -5 /archive/gateway/*'
+#
+# Applied as a standalone manifest rather than through install/base, so that it
+# can be deleted without touching the demo deployment path.
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: podlog-archiver
+  namespace: agma-spike
+---
+# Two namespaced Roles, not one ClusterRole: the archiver reads logs in exactly
+# two namespaces and has no reason to be able to read them anywhere else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: podlog-archiver
+  namespace: openshift-ingress
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: podlog-archiver
+  namespace: openshift-ingress
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: podlog-archiver
+subjects:
+  - kind: ServiceAccount
+    name: podlog-archiver
+    namespace: agma-spike
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: podlog-archiver
+  namespace: kuadrant-system
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: podlog-archiver
+  namespace: kuadrant-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: podlog-archiver
+subjects:
+  - kind: ServiceAccount
+    name: podlog-archiver
+    namespace: agma-spike
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: podlog-archive
+  namespace: agma-spike
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: nfs-storage
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: podlog-archiver-script
+  namespace: agma-spike
+data:
+  archiver.py: |
+    # Poll the pod log API for the pods that answer the open soak questions and
+    # append to files on the PVC. Resume point is the last timestamp on disk.
+    import json, os, ssl, sys, time, urllib.parse, urllib.request
+
+    API = "https://kubernetes.default.svc"
+    SA = "/var/run/secrets/kubernetes.io/serviceaccount"
+    OUT = "/archive"
+    STATE = os.path.join(OUT, "state.json")
+    ROTATE_BYTES = 256 * 1024 * 1024
+
+    # (namespace, label selector, short name, containers to read)
+    TARGETS = [
+        ("openshift-ingress",
+         "gateway.networking.k8s.io/gateway-name=maas-default-gateway",
+         "gateway", ["istio-proxy"]),
+        ("kuadrant-system",
+         "authorino-resource=authorino",
+         "authorino", ["authorino"]),
+    ]
+
+    token = open(os.path.join(SA, "token")).read().strip()
+    ctx = ssl.create_default_context(cafile=os.path.join(SA, "ca.crt"))
+
+
+    def api(path):
+        req = urllib.request.Request(API + path,
+                                     headers={"Authorization": "Bearer " + token})
+        with urllib.request.urlopen(req, context=ctx, timeout=60) as r:
+            return r.read()
+
+
+    def load_state():
+        try:
+            with open(STATE) as f:
+                return json.load(f)
+        except Exception:
+            return {}
+
+
+    def save_state(state):
+        tmp = STATE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(state, f, indent=0, sort_keys=True)
+        os.replace(tmp, STATE)
+
+
+    def append(name, pod, container, data, state, key):
+        """Append lines newer than the resume point, then advance the point."""
+        last = state.get(key, "")
+        lines = data.decode("utf-8", "replace").splitlines()
+        fresh = []
+        for line in lines:
+            # --timestamps prefixes each line with RFC3339, which is also what
+            # sinceTime consumes, so the same string serves both purposes.
+            ts = line.split(" ", 1)[0]
+            if ts <= last:
+                continue
+            fresh.append(line)
+        if not fresh:
+            return 0
+        d = os.path.join(OUT, name)
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, pod + "." + container + ".log")
+        # Rotate rather than truncate: the first lines of a pod's log are the
+        # ones that say how it started.
+        if os.path.exists(path) and os.path.getsize(path) > ROTATE_BYTES:
+            os.replace(path, path + ".1")
+        with open(path, "a") as f:
+            f.write("\n".join(fresh) + "\n")
+        state[key] = fresh[-1].split(" ", 1)[0]
+        return len(fresh)
+
+
+    def poll(state):
+        total = 0
+        for ns, selector, name, containers in TARGETS:
+            q = urllib.parse.urlencode({"labelSelector": selector})
+            pods = json.loads(api("/api/v1/namespaces/%s/pods?%s" % (ns, q)))
+            for pod in pods.get("items", []):
+                podname = pod["metadata"]["name"]
+                uid = pod["metadata"].get("uid", "")
+                # A restarted container starts its log over; a new uid is a new
+                # pod. Either way the old resume point no longer applies.
+                for c in containers:
+                    key = "%s/%s/%s" % (ns, podname, c)
+                    if state.get(key + "/uid") != uid:
+                        state[key] = ""
+                        state[key + "/uid"] = uid
+                    params = {"container": c, "timestamps": "true"}
+                    if state.get(key):
+                        params["sinceTime"] = state[key]
+                    total += append(name, podname, c,
+                                    api("/api/v1/namespaces/%s/pods/%s/log?%s"
+                                        % (ns, podname, urllib.parse.urlencode(params))),
+                                    state, key)
+        return total
+
+
+    def main():
+        os.makedirs(OUT, exist_ok=True)
+        state = load_state()
+        while True:
+            try:
+                n = poll(state)
+                save_state(state)
+                if n:
+                    print("archived %d new lines" % n, flush=True)
+            except Exception as e:
+                # Never exit on a read error: a pod vanishing mid-poll is a
+                # normal event here, and it is the event we are trying to
+                # capture.
+                print("poll failed: %r" % (e,), flush=True)
+            time.sleep(15)
+
+
+    if __name__ == "__main__":
+        main()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: podlog-archiver
+  namespace: agma-spike
+  labels:
+    app: podlog-archiver
+spec:
+  replicas: 1
+  strategy:
+    # Two writers appending to the same files is worse than a gap in the
+    # archive, so never run two.
+    type: Recreate
+  selector:
+    matchLabels:
+      app: podlog-archiver
+  template:
+    metadata:
+      labels:
+        app: podlog-archiver
+    spec:
+      serviceAccountName: podlog-archiver
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 20
+      containers:
+        - name: archiver
+          # The same image the alert sink already runs, so it is in the local
+          # cache and needs no pull.
+          image: registry.redhat.io/ubi9/python-311@sha256:7b6cb58d3ff034df7b300800bd89a469d9bd2f739d43250d76b9c9e805307ab5
+          command: ["python3", "-u", "/opt/archiver/archiver.py"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: archive
+              mountPath: /archive
+            - name: script
+              mountPath: /opt/archiver
+      volumes:
+        - name: archive
+          persistentVolumeClaim:
+            claimName: podlog-archive
+        - name: script
+          configMap:
+            name: podlog-archiver-script

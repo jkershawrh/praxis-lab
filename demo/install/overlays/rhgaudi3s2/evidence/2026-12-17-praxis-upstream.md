@@ -142,9 +142,10 @@ not.
 - **Why the gateway stopped forwarding at 05:46:20.** This is the real remaining
   unknown and the log is silent on it: the holdings began with a request that
   `.63` served normally at 05:46:20.810 and everything after that never moved.
-  The gateway's own pods are gone, so their access log went with them. Closing
-  this needs a recurrence with the gateway logs captured live, not a re-read of
-  what survives.
+  The gateway's own pods are gone, so their access log went with them. This is
+  now *observable* rather than *unanswerable*: the access log is archived off the
+  pod, so the next occurrence will have it (see "Retention" below). A re-read of
+  what survives still cannot answer it.
 - **Which replica the four connections were pinned to.** See the correction
   below -- the soak record's address bookkeeping is ambiguous here, and this log
   does not resolve it. It does not need to: the release timing points at `.63`
@@ -180,6 +181,11 @@ than as established.
 Each of these is a real gap. The one that would have shortened this incident is
 not among them, though: it is the missing upstream timeout, which is Praxis
 configuration and needs no cluster change.
+
+The first four rows were the state **at capture time** and are the state the
+incident ran against. Three of them have since changed -- replicas, PDB and
+`preStop` -- see "Step 3" below for the values now in force and for how each was
+verified.
 
 ## What this changes about the plan
 
@@ -226,7 +232,7 @@ two configs differing only by `read_timeout_ms`:
 | Config | Result |
 |---|---|
 | `read_timeout_ms: 3000` | **`504 Gateway Timeout` in 3 s**, `Upstream ReadTimedout` |
-| no `read_timeout_ms` | client's own `-T 6` cap fired first; Praxis logged no error and **was still holding the upstream after the client left** |
+| no `read_timeout_ms` | client's own `-T 6` cap fired first; the upstream socket was **still held open after the client left** (read from connection state -- Praxis emits no log line in either case, so a log cannot show this) |
 
 The second row is the soak in miniature: no bound, no failure to observe, the
 exchange held indefinitely. The first is what the soak would have produced.
@@ -281,15 +287,174 @@ Why these values:
   pre-change instance side by side on a spare port, 13-32 chunks each. Streaming
   is the case a read timeout could plausibly break, and it does not.
 - One streaming `500` appeared during testing and was investigated rather than
-  ignored: Praxis logged no request at all for it, which places it at the
-  gateway. It is the pre-existing idle-`500` family, not this change.
+  ignored. An earlier draft of this bullet argued it from "Praxis logged no
+  request at all for it"; **that reasoning is retired** -- Praxis emits no log
+  line for a successful request either, so absence proves nothing (measured:
+  zero lines over 25 minutes while it answered `200`s). The `500` is still the
+  pre-existing idle-`500` family rather than this change, but on different
+  evidence, produced later that day with the logs archived:
+  `2026-12-17-idle-500-trigger.md`.
 
-### Step 3: why `min: 2` + a PDB is deferred
+### Step 3: `min: 2` + a PDB, closed 2026-12-17
 
-They protect against *losing capacity*. They would not have shortened this gap by
-a second, because `.133` was healthy and available throughout and the pinned
-clients never used it. Adding a second replica also does not by itself fix a
-client pinned to a dead endpoint. That is a drain problem, and the fix for it is
-a `preStop`/`maxUnavailable` design decision that should be made against a
-deliberate experiment, not as a reflex after an incident. Recorded as open, not
-forgotten.
+Previously deferred as *"protects capacity, not a pinned client."* That was true
+and remains true: it would not have shortened the 242 s gap. It is closed anyway
+because it addresses the other failure in the same run -- the one that *did*
+remove the ingress. At 05:50:16 the single replica was deleted and four requests
+took a `502` within 1.3 ms. That is a capacity loss, and this is the fix for it.
+
+Three settings, all delivered through the Gateway's `parametersRef` ConfigMap
+rather than by patching the objects directly:
+
+| Setting | Value | Effect |
+|---|---|---|
+| HPA `minReplicas` | `1` -> `2` | there is always a second endpoint to serve during churn |
+| PDB | `maxUnavailable: 1` | no voluntary disruption can take the last serving pod |
+| `preStop` | `sleep 10`, grace `30` -> `60` | a terminating proxy stops being routed to before it stops accepting |
+
+`maxUnavailable: 1` rather than `minAvailable: 1` because they differ once the HPA
+scales past two: `minAvailable: 1` would permit evicting everything but one,
+`maxUnavailable: 1` permits one at a time at any scale.
+
+**Why the ConfigMap and not `oc patch`.** The Deployment, the HPA and (as it turns
+out) the PDB are all owned by Gateway `openshift-ingress/maas-default-gateway`.
+A direct patch is reverted: `spec.minReplicas` was patched to `2` and read back
+as `1` five seconds later. The supported path is
+`spec.infrastructure.parametersRef` -> ConfigMap `maas-default-gateway-config`,
+and `pilot-discovery` on this cluster (istiod v1.30) contains all four keys --
+`service`, `deployment`, `horizontalPodAutoscaler`, `podDisruptionBudget` -- so
+each is declarative and survives reconcile.
+
+The merge was checked, not assumed. The `deployment` overlay is a strategic merge
+on the generated pod template: after applying it the container name, image, args
+(`proxy router --domain ...`), ports and all eight volumes were unchanged, and
+only `lifecycle.preStop` and `terminationGracePeriodSeconds` moved. A replacement
+semantics would have produced a container with no image, which is why the merge
+was inspected before the rollout was allowed to finish.
+
+**Verification.**
+
+- Rollout: `1` -> `2` ready, then the `preStop` rollout, both clean.
+- PDB status: `currentHealthy: 2`, `desiredHealthy: 1`, `disruptionsAllowed: 1`.
+- The experiment that the earlier note declined to run, run properly: with two
+  replicas, **60 seconds of continuous load while one replica was deleted** ->
+  **60/60 `200`**. The surviving replica's access log shows 47 of those requests,
+  all `200`, and no `UF`/`UC` flag anywhere in the window. This is the same action
+  that produced 4 x `502` at 05:50:16; with two replicas it produces none.
+- Corroboration from the archive: the deleted pod's log continues for ~12 s past
+  its deletion timestamp, which is the `preStop` window doing its job.
+
+**The limit, stated plainly.** `rhgaudi3s2` is a single node
+(`control-plane,master,worker`). Both replicas run on it. So:
+
+- A full node drain will evict one gateway pod, then **block** on the second,
+  because the replacement cannot schedule onto a cordoned node. That is correct
+  PDB behaviour -- it is the point at which a human has to accept that draining
+  this node means an ingress outage -- but it does mean `oc adm drain` on this
+  node now stalls unless `--disable-eviction` is passed on purpose.
+- No PDB setting avoids this on a single node while still protecting the last
+  pod. The choice is between a drain that stops and a drain that takes the
+  ingress down silently, and this picks the first.
+- What it protects against here is therefore voluntary *pod-level* disruption --
+  evictions, rollouts, HPA churn -- not node loss. On a multi-node cluster the
+  same three settings do both.
+
+## Retention: making the next occurrence answerable
+
+Two of the three open items are not decisions. They are questions that can only
+be answered by *catching an occurrence*, and both of them were losing their own
+evidence.
+
+- The gateway's access log is written by Envoy to the `istio-proxy` container's
+  **stdout**. Deleting the pod deletes the log. That is precisely why "why `.63`
+  went quiet" is unanswerable: the replica that stopped forwarding is the replica
+  whose log is gone.
+- Praxis is **not** a log source here: it writes nothing for a successful request
+  or for a failed one (measured: zero lines over 25 minutes of `200`s). The only
+  record that any request existed is the gateway's access log line and
+  Authorino's authorization log line for the same request id -- so for a `500`
+  these two *are* the evidence, and they are the two being kept.
+
+There is no log store on this cluster to fall back on: no OpenShift Logging
+operator, no `ClusterLogForwarder`, no `LokiStack`, no `TempoStack`. Installing a
+stack to answer two questions is heavier than the questions, so the fix is the
+smallest thing that outlives a pod.
+
+`podlog-archiver` (`../podlog-archiver.yaml`) is one Deployment in `agma-spike`
+that polls the pod log API every 15 s and appends to a PVC. Design points that
+matter:
+
+| Choice | Why |
+|---|---|
+| poll `sinceTime`, not `follow` | a follow stream reconnects badly across pod restarts and cannot resume; the last line on disk is an exact resume point |
+| one file per pod per container | so a deleted pod's history is still identifiable afterwards |
+| state file on the PVC | survives archiver restarts; a restart resumes instead of re-reading |
+| `Recreate`, never two writers | two processes appending to one file is worse than a gap |
+| `Role` in two namespaces, not a `ClusterRole` | it reads logs in `openshift-ingress` and `kuadrant-system` and nowhere else |
+
+It reads exactly the two sources the open questions need: pods labelled
+`gateway.networking.k8s.io/gateway-name=maas-default-gateway` (container
+`istio-proxy`) and `authorino-resource=authorino` (container `authorino`).
+
+Verified, not assumed:
+
+- First poll archived 530 lines into three files.
+- **Deletion test:** a gateway replica was deleted. Its file still exists, is
+  complete, and runs ~12 s past the deletion timestamp -- the `preStop` window --
+  and the replacement's file appeared automatically, with no manifest change.
+  That is the case this exists for, tested directly.
+- Duplicate lines were checked rather than waved through: `sort | uniq -d` shows
+  a handful of exact repeats, and each is a line the application really emits
+  twice (`disabled: true` twice in a startup config dump, two `Starting
+  Controller` lines). None are archiver artifacts.
+
+Two provisioning facts worth keeping, because both cost time to find:
+
+- `lvms-vg1` has **no spare capacity** on this node -- `Requested storage (10Gi)
+  is greater than available capacity on any node` / `no available topology
+  found`. The PVC is on `nfs-storage` (`Retain`).
+- `agma-spike` enforces **restricted** PodSecurity *and* rejects a pinned
+  `runAsUser`/`fsGroup` of `1001` (`must be in the ranges: [1001450000,
+  1001459999]`). The pod runs `runAsNonRoot` with an OpenShift-assigned UID
+  instead of a pinned one.
+
+## Why the idle-`500` still has no metric
+
+The goal was a counter that increments on the failing request, so that a `500`
+could be *counted* instead of *hunted*. It is not available on this build, and
+the reason is worth recording so nobody re-runs the experiment.
+
+Authorino sits on every request and would be the natural place for it: its log
+shows `incoming authorization request` and `outgoing authorization response` with
+`authorized:true` for each model call, and it carries the same request id as the
+gateway's `x-request-id`. The counter names exist in the binary
+(`auth_server_response_status`, `auth_server_authconfig_total`,
+`auth_server_evaluator_total`, `auth_server_evaluator_duration_seconds`).
+
+They are not exported:
+
+| Attempt | Result |
+|---|---|
+| `spec.metrics.deep: true` | applied; sets `--deep-metrics-enabled` on the Deployment and restarts the pod; `:8080/metrics` still exports only `controller_runtime_*`, `go_*`, `process_*` -- **zero** `auth_server_*` series, before and after driving a request through |
+| `spec.metrics.port: 8089` | breaks the operator: `failed to update authorino-controller-metrics service, err: Service "authorino-controller-metrics" is invalid: spec.ports[1].name: Duplicate value: "http"`; CR goes `Ready=False` |
+| Any `metrics` field on the `AuthConfig` | does not exist. `v1beta2` and `v1beta3` are `authentication, authorization, callbacks, hosts, metadata, patterns, response, when` |
+
+The flag's own help text explains the gap: deep metrics are *"exported by the
+metrics server ... when requested in the AuthConfig"*. There is no `metrics`
+field on an AuthConfig on this build, so the request cannot be expressed and the
+feature cannot be turned on from the CR.
+
+`spec.metrics.port` had to be cleared with a JSON patch replacing the whole
+object (`[{"op":"replace","path":"/spec/metrics","value":{}}]`); a merge patch of
+`{}` leaves it in place and the CR stays `Ready=False`. Recorded because the
+revert is not obvious from the error.
+
+The substitute is the archived pair of logs. Together they answer the question
+the counter was wanted for: the gateway line gives the status, the upstream flags
+and the request id; the Authorino line gives the same request id with the
+authorization outcome. Whether that outcome is `authorized:true` or
+`authorized:false` is the distinction the metric was being built to draw, and it
+is already decisive without the metric -- the one failure captured this way was
+`authorized:false` with `code 14`, which confirms the location the Dec 16 record
+had reached by elimination and supplies the observation it said it lacked. See
+`2026-12-17-idle-500-trigger.md`.

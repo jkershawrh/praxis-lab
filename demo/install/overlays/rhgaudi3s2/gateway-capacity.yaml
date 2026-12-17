@@ -1,0 +1,83 @@
+# The gateway's capacity and drain settings, as code.
+#
+# This ConfigMap is the supported way to change the gateway's generated objects.
+# The Deployment, the HPA and the PDB are all owned by Gateway
+# `openshift-ingress/maas-default-gateway`, and a direct `oc patch` on any of
+# them is reverted within seconds -- measured, not assumed: patching
+# `spec.minReplicas` to 2 read back as 1 five seconds later.
+#
+# The Gateway already references this ConfigMap through
+# `spec.infrastructure.parametersRef`, and istiod (v1.30 on this cluster) reads
+# four keys from it. Each is a strategic merge onto the object it generates, so
+# a key only needs to carry the fields being changed -- the image, args, ports
+# and volumes of the pod template all survive untouched.
+#
+# Apply with:
+#
+#   oc apply -f demo/install/overlays/rhgaudi3s2/gateway-capacity.yaml
+#
+# and read the effect with:
+#
+#   oc -n openshift-ingress get hpa,pdb -l gateway.networking.k8s.io/gateway-name=maas-default-gateway
+#
+# What each key buys, and what it does not:
+#
+#   horizontalPodAutoscaler  a second endpoint exists whenever one is churning.
+#                            Without it, deleting the only replica removes the
+#                            cluster's model-serving ingress (4 x 502 in 1.3 ms
+#                            at 05:50:16 on 2026-12-17).
+#   podDisruptionBudget      no *voluntary* disruption takes the last serving
+#                            pod. `maxUnavailable: 1` rather than
+#                            `minAvailable: 1` because the two differ once the
+#                            HPA scales past two replicas.
+#   deployment               a terminating proxy is given time to stop being
+#                            routed to before it stops accepting.
+#
+# The limit, because this is a single-node cluster: both replicas run on the one
+# node, so a full node drain will evict one pod and then block on the second --
+# the replacement cannot schedule onto a cordoned node. That is the PDB working
+# as intended and it means `oc adm drain` here now stops for a human decision
+# instead of removing the ingress silently. No PDB setting avoids that on one
+# node while still protecting the last pod.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: maas-default-gateway-config
+  namespace: openshift-ingress
+data:
+  service: |
+    metadata:
+      annotations:
+        service.beta.openshift.io/serving-cert-secret-name: "maas-default-gateway-tls"
+    spec:
+      type: ClusterIP
+  horizontalPodAutoscaler: |
+    metadata:
+      annotations:
+        praxis.io/purpose: "keep two gateway replicas so a drain cannot remove the ingress"
+    spec:
+      minReplicas: 2
+  podDisruptionBudget: |
+    metadata:
+      annotations:
+        praxis.io/purpose: "keep one gateway pod serving through voluntary disruption"
+    spec:
+      maxUnavailable: 1
+      selector:
+        matchLabels:
+          gateway.networking.k8s.io/gateway-name: maas-default-gateway
+          gateway.networking.k8s.io/gateway-class-name: data-science-gateway-class
+  deployment: |
+    metadata:
+      annotations:
+        praxis.io/purpose: "give endpoints time to stop routing to a terminating pod"
+    spec:
+      template:
+        spec:
+          terminationGracePeriodSeconds: 60
+          containers:
+            - name: istio-proxy
+              lifecycle:
+                preStop:
+                  exec:
+                    command: ["/usr/bin/sleep", "10"]
