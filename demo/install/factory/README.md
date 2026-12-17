@@ -40,9 +40,10 @@ Deployment praxis-single :8080                      namespace: qs-factory
   │       SIMPLE  → publishers/ai-models/models/qwen25-3b-maas       (CPU)
   │       MEDIUM  → publishers/ai-models/models/qwen3-14b-maas       (Intel accelerator)
   │       COMPLEX → publishers/ai-models/models/qwen3-14b-maas       (Intel accelerator)
+  │       REASONING → publishers/ai-models/models/qwen3-30b-thinking-maas (Intel accelerator)
   │       else    → publishers/ai-models/models/granite-31-8b-maas   (Intel accelerator)
-  │     `else` in practice carries REASONING only: gibberish scores SIMPLE 0.987,
-  │     so there is no vague branch to fall into.
+  │     `else` carries only the degraded path: gibberish scores SIMPLE 0.987, so
+  │     there is no vague branch, and REASONING has its own tier.
   │  3. overwrites the body's `model`, stamps X-Gateway-Model-Name,
   │     injects Authorization: Bearer <MaaS key> from secret/maas-api-key
   ▼  HTTPS :443, service CA verified
@@ -280,7 +281,7 @@ proof that the plumbing works, not that a factory user's key works.
 | Unrecognised model id → `404 NR`, 0 bytes | verified |
 | `mint-key.sh` plumbing (stdin token, CA mount, 443, gateway reachable) | verified — a real token mints `201`, 307-byte body, `expiresAt` +90 days |
 | The classic scope: the gateway log shows `praxis-single.qs-factory.svc:8080` as the client and the two `kserve-workload-svc` backends as upstream, `via_upstream`, `200` | verified |
-| Both branches route as documented, 9 of 9 requests | verified — `SIMPLE` → `qwen25-3b-maas` (0.75–0.83 s), `MEDIUM`/`COMPLEX` → `granite-31-8b-maas` (0.22–0.38 s) |
+| Both branches route as documented, 9 of 9 requests | verified — `SIMPLE` → `qwen25-3b-maas` (0.75–0.83 s), `MEDIUM`/`COMPLEX` → `granite-31-8b-maas` (0.22–0.38 s). **Point in time (2026-12-16):** the five-entry map replaced this on 2026-12-17 and is graded separately in `../../overlays/rhgaudi3s2/evidence/2026-12-17-routing-matrix.md` |
 | The idle-`500` reaches this namespace too, at a measured rate | verified — 2 of 21 calls after ~3.5 h quiet, both the 23-byte body, then 19 consecutive `200` at 105 s gaps; `evidence/2026-12-16-idle-probe.md` |
 | Praxis does not log the credential it injects | verified — `grep -c Bearer` over the praxis log is `0` |
 | `MaaS` key API: mint `201`, delete `200`/`404`, no list endpoint, `/v1/subscriptions` `200` | verified — all four states observed |

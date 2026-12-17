@@ -4,10 +4,11 @@
 # label maps to which model lives in PRAXIS_SEMANTIC_SELECTOR_MAP (an env var in
 # ../praxis-single.yaml), not here. As applied on rhgaudi3s2 on 2026-12-17:
 #
-#   SIMPLE   -> qwen25-3b-maas       CPU pool           cheap, always on
-#   MEDIUM   -> qwen3-14b-maas       Intel accelerator  fastest model on the node
-#   COMPLEX  -> qwen3-14b-maas       Intel accelerator  same card, more headroom
-#   else     -> granite-31-8b-maas   Intel accelerator  REASONING, by default
+#   SIMPLE    -> qwen25-3b-maas      CPU pool           cheap, always on
+#   MEDIUM    -> qwen3-14b-maas      Intel accelerator  fastest model on the node
+#   COMPLEX   -> qwen3-14b-maas      Intel accelerator  same card, more headroom
+#   REASONING -> qwen3-30b-thinking-maas Intel accelerator  thinks before answering
+#   else      -> granite-31-8b-maas  Intel accelerator  degraded path only
 #
 # Two things this file used to claim, both since measured false:
 #
@@ -105,15 +106,27 @@ filter_chains:
       #                     sent nothing for 371-373 s; Praxis read 0 bytes and
       #                     never gave up, because nothing in this config told it
       #                     to. The holds ended only when the pod they were
-      #                     pinned to was deleted. 60 s is 30-60x the worst
-      #                     honest latency measured at these concurrencies
-      #                     (p50 0.5-1.0 s, max 0.73 s at conc 16), so it cannot
-      #                     fire on a slow-but-working upstream.
+      #                     pinned to was deleted. On the CPU cluster 60 s is
+      #                     30-60x the worst honest latency measured at these
+      #                     concurrencies (p50 0.5-1.0 s, max 0.73 s at conc 16),
+      #                     so it cannot fire on a slow-but-working upstream.
+      #
+      #                     maas-accel is 180 s, not 60 s, because of one tier:
+      #                     REASONING now goes to qwen3-30b-thinking-maas, and a
+      #                     measured proof asks for 50-68 s of reasoning before it
+      #                     emits any `content` at all. At 60 s that tier would
+      #                     have been a guaranteed 504 -- a routing decision that
+      #                     looks right in the map and fails in production. The
+      #                     cost of the asymmetry is that a hung accelerator
+      #                     request now occupies a connection for three minutes;
+      #                     that is the trade this tier makes, and it is visible
+      #                     here rather than inferred from a timeout somewhere.
       #   total_connection_timeout_ms
       #                     A hard ceiling per request, so no combination of
       #                     retries and per-read timeouts can add up to an
-      #                     unbounded wait. 90 s = one 60 s read timeout plus a
-      #                     retry that is allowed to connect and begin.
+      #                     unbounded wait. Each is one read timeout plus a retry
+      #                     that is allowed to connect and begin (90 s on CPU,
+      #                     240 s on accel).
       #   connection_timeout_ms
       #                     Explicit rather than inherited, so "how long may a
       #                     connect take" is answerable from this file.
@@ -145,8 +158,8 @@ filter_chains:
             tls:
               sni: "maas-default-gateway-data-science-gateway-class.openshift-ingress.svc"
             connection_timeout_ms: 5000
-            read_timeout_ms: 60000
-            total_connection_timeout_ms: 90000
+            read_timeout_ms: 180000
+            total_connection_timeout_ms: 240000
             retry_policy:
               max_retries: 1
               retriable_conditions: ["connect_failure", "reset"]

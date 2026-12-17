@@ -21,6 +21,9 @@ base/                     host-agnostic; identical on any cluster
   classify-shim.yaml        classifier Deployment + Service
   cronjob-verify-e2e.yaml   scheduled routing check (every 30 min)
   scripts/verify-e2e.sh     the check itself; `demo/verify-e2e.sh` symlinks here
+  scripts/routing-matrix.py graded matrix: label + model + answer, concurrency,
+                            cold window and classifier-down; not embedded in the
+                            CronJob, because grading answers costs minutes
   config/single.yaml        the gateway config (mounted as single.yaml)
   kustomization.yaml        resources + ConfigMap generators
 
@@ -44,9 +47,17 @@ overlays/rhgaudi3s2/      facts about this machine, and nothing else
   qwen-bind.yaml            VLLM_CPU_OMP_THREADS_BIND=0-47
   qwen-limit.yaml           CPU limit 32 -> 48
   granite-scale.yaml        replicas 1 -> 2, model CPU request 4 -> 1
+  gateway-capacity.yaml     gateway replicas/HPA for the load this host takes
+  podlog-archiver.yaml      keeps pod logs after a pod dies; evidence depends on it
+  models-cpu-8b.yaml        granite-31-8b-cpu-maas        (CPU, no accelerator)
+  models-qwen3-14b.yaml     qwen3-14b-maas                (1 card; MEDIUM + COMPLEX)
+  models-qwen3-30b-thinking.yaml  qwen3-30b-thinking-maas (1 card; REASONING)
+  models-qwen3-coder.yaml   qwen3-coder-30b-a3b-maas     (1 card; gateway-only)
+  models-access.yaml        MaaSModelRef + subscription entries for the four above
+  models-qwen3-vl-8b.yaml   vision proposal, **deliberately not in kustomization**
   host-facts.md             NUMA map, accelerator cards, why 48
   evidence/                 raw records behind the claims in ../STAGING.md
-  kustomization.yaml        image digests + the three patches
+  kustomization.yaml        image digests, the six model files and three patches
 ```
 
 Two rules, both enforced by review rather than tooling:

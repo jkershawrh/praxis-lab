@@ -51,8 +51,11 @@ a prompt is, send it where it can be answered.
 
 This is a **two-branch** demo, not a claim that three labels are equivalent. The
 classifier still returns four labels; the map simply collapses three of them
-onto one model. Widening back out is a one-line env change, not a redesign (see
-"Widening to four tiers").
+onto one model. Widening out is mostly an env change — but not entirely: the
+`REASONING` tier also needs a longer upstream timeout and a client that reads
+`message.reasoning`, because a thinking model with a small budget returns
+`content: null`. That is what "The five-tier map, as applied" records, and it is
+why the widening was graded rather than assumed.
 
 ## The chain
 
@@ -221,7 +224,7 @@ Files:
 | `install/base/config/single.yaml` | gateway config: selection, routing, credential injection, `runtime.upstream_ca_file` (mounted into the pod as `single.yaml`) |
 | `verify-e2e.sh` | the run above: five prompts, prints label/model/latency. `ASSERT=1` makes it exit non-zero on a misroute; `install/base/cronjob-verify-e2e.yaml` runs it that way every 30 min |
 | `maas-access.yaml` | demo superset of the lab policy, adding one `modelRef` per list (not applied to the two-model shape) |
-| `maas-model-qwen3-14b.yaml` | optional third model, unapplied — see "Widening to four tiers" |
+| `install/overlays/rhgaudi3s2/models-*.yaml` | the four applied model definitions (14B, thinking 30B, coder, CPU 8B) plus `models-qwen3-vl-8b.yaml`, a vision proposal that is **not** applied — see "The five-tier map, as applied" |
 
 The selector map that goes with that config (baked into
 `install/base/praxis-single.yaml`, not the file). Two-model shape first, which is
@@ -234,16 +237,19 @@ PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL=publishers/ai-models/models/granite-31-8b
 ```
 
 What `base/` actually carries since 2026-12-17, because both tenants render it
-and the four-tier map is the one that has been graded end to end:
+and the five-entry map is the one that has been graded end to end:
 
 ```
-PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=…/qwen25-3b-maas,MEDIUM=…/qwen3-14b-maas,COMPLEX=…/qwen3-14b-maas,else=…/granite-31-8b-maas
+PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=…/qwen25-3b-maas,MEDIUM=…/qwen3-14b-maas,COMPLEX=…/qwen3-14b-maas,REASONING=…/qwen3-30b-thinking-maas,else=…/granite-31-8b-maas
 ```
 
-`else` carries REASONING in practice — the shim never returns a vague label, even
-for gibberish — and a client cannot pin a model, because `model_selection` runs
-in `auto_route` and overwrites the body `model`. Both are measured in
-`install/overlays/rhgaudi3s2/evidence/2026-12-17-routing-matrix.md`.
+`else` now carries only the degraded path — the shim never returns a vague label,
+even for gibberish, and REASONING has its own tier since 2026-12-17 — plus a
+small trickle of prompts whose classification missed praxis's 2 s budget. A
+client cannot pin a model, because `model_selection` runs in `auto_route` and
+overwrites the body `model`. Measured in
+`install/overlays/rhgaudi3s2/evidence/2026-12-17-routing-matrix.md` and
+`.../2026-12-17-selector-fidelity.md`.
 
 Deployment is the install bundle:
 
@@ -276,14 +282,44 @@ oc exec -i -n agma-spike deploy/praxis-single -- \
 A healthy start logs `upstream_ca_file=Some("/etc/praxis-ca/service-ca.crt")`.
 `None` there means the gateway certificate will not verify.
 
-## Widening to four tiers
+## The five-tier map, as applied
 
-The four labels already exist; only models are missing. `qwen3-14b` runs in
-`ai-models` but is **not** published through MaaS, so `maas-model-qwen3-14b.yaml`
-(an `LLMInferenceService` + `MaaSModelRef`) would be required, plus one
-`modelRef` per subscription list in `maas-access.yaml`, plus a map entry per
-label. All three files are left here as the annex to this demo and are **not
-applied** — `MaaSModelRef` currently lists only the two models used above.
+The two-branch shape above is what this README walks through, and it is what the
+`base/` tree renders if you apply it without a host overlay. On `rhgaudi3s2` the
+overlay extends it to five entries, and that is the configuration that has been
+graded end to end (`install/overlays/rhgaudi3s2/evidence/2026-12-17-routing-matrix.md`):
+
+| Label | Model | Where |
+|---|---|---|
+| `SIMPLE` | `qwen25-3b-maas` | CPU pool — cost lane, not a fast lane |
+| `MEDIUM` | `qwen3-14b-maas` | Intel accelerator — fastest model on the node (59–62 tok/s) |
+| `COMPLEX` | `qwen3-14b-maas` | same card; the classifier labels difficulty, not domain |
+| `REASONING` | `qwen3-30b-thinking-maas` | Intel accelerator — 30–70 s per answer, four concurrent slots |
+| `else` | `granite-31-8b-maas` | degraded path only: classifier unreachable, or a missing label |
+
+Four labels do **not** imply four models, and two labels sharing the 14B is a
+decision rather than an omission: `COMPLEX` does not mean "code", so sending it
+to `qwen3-coder-30b-a3b-maas` would misfile complex prose. The coder is deployed
+and reachable **by name at the gateway**, but nothing in the classifier routes to
+it — there is no CODE tier and a custom taxonomy is not trustworthy (margins of
+0.001–0.4 against the shipped classifier's 0.99–1.14; measured in
+`install/overlays/rhgaudi3s2/evidence/2026-12-17-llmd-sc-code-path.md`).
+
+Two consequences a reader of the numbers above needs:
+
+- **`REASONING` is slow on purpose.** It emits `content: null` until reasoning
+  ends (a real answer appears at ~887 tokens for arithmetic, ~1651 for a proof),
+  which is why the accelerator `read_timeout_ms` is 180 s and why the canary
+  gives that one row 256 tokens instead of 24.
+- **`else` is no longer ordinary traffic.** It used to absorb `REASONING`; now it
+  only fires when the classifier cannot be reached. That makes the granite pair's
+  second replica a live question rather than a settled one — see
+  `install/STAGING.md`.
+
+The one model still unapplied is `qwen3-vl-8b` (vision), in
+`install/overlays/rhgaudi3s2/models-qwen3-vl-8b.yaml`. It is deliberately not in
+`kustomization.yaml`: a file not listed there is inert, and the five activation
+steps are documented at the top of it.
 
 ## What this demo does not claim
 

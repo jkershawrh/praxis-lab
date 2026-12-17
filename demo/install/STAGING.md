@@ -504,7 +504,8 @@ Three properties of the set are worth knowing before changing it:
   (`--max-num-seqs=4`), and eight on the coder.
 - **The thinking model answers in two fields.** `message.reasoning` is the
   chain of thought, `message.content` is the answer, and `content` is `null` if
-  the reasoning used up `max_tokens`. Give it 2000+ tokens. See open item 9.
+  the reasoning used up `max_tokens`. Give it 2000+ tokens. See
+  `overlays/rhgaudi3s2/evidence/2026-12-17-reasoning-tier-30b.md`.
 
 All of the above is measured, not estimated:
 `overlays/rhgaudi3s2/evidence/2026-12-17-14b-and-thinking-30b.md` has the raw
@@ -530,23 +531,23 @@ conclusion does not change; the gap is larger than this file said yesterday.)
 model.** Patch the map on `qs-factory/praxis-single` and roll it out (~30 s):
 
 ```
-PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=publishers/ai-models/models/qwen25-3b-maas,MEDIUM=publishers/ai-models/models/qwen3-14b-maas,COMPLEX=publishers/ai-models/models/qwen3-14b-maas,else=publishers/ai-models/models/granite-31-8b-maas
+PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=publishers/ai-models/models/qwen25-3b-maas,MEDIUM=publishers/ai-models/models/qwen3-14b-maas,COMPLEX=publishers/ai-models/models/qwen3-14b-maas,REASONING=publishers/ai-models/models/qwen3-30b-thinking-maas,else=publishers/ai-models/models/granite-31-8b-maas
 PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL=publishers/ai-models/models/granite-31-8b-maas
 ```
 
 Names use the publisher-path form — the same string `x-gateway-model-name`
 returns, and the form the gateway routes match. **This is the map now applied**
-on `agma-spike` (2026-12-17, generation 17), not a suggestion, and it is the one
-the graded matrix in `overlays/rhgaudi3s2/evidence/2026-12-17-routing-matrix.md`
-passes 10 of 10:
+on **both tenants** (`agma-spike` and `qs-factory`, 2026-12-17), not a
+suggestion; `oc diff -k` is clean on both trees. It is graded in
+`overlays/rhgaudi3s2/evidence/2026-12-17-routing-matrix.md`:
 
 | tier | model | why this and not the alternative |
 |---|---|---|
 | SIMPLE | `qwen25-3b-maas` | ~1 s for trivia at 12.4 tok/s, and nothing else is close on cost — but ~30 s for a paragraph, so treat it as a **cost lane, not a fast lane** |
 | MEDIUM | `qwen3-14b-maas` | 59–62 tok/s — the fastest model here, on one card |
 | COMPLEX | `qwen3-14b-maas` | the coder was the first choice and lost on evidence: the classifier labels *complexity*, not *domain*, so complex prose would have been misfiled onto a code-tuned model. The 14B is the strongest general model on the node |
-| REASONING | `granite-31-8b-maas` | still `else`, and this is a **known gap**, not a decision. See below |
-| VAGUE | — | does not occur. Gibberish scores SIMPLE 0.987; `else` therefore carries REASONING only |
+| REASONING | `qwen3-30b-thinking-maas` | the only model that reasons before answering, and the only tier where a slow answer is the point. See the three costs below |
+| VAGUE | — | does not occur. Gibberish scores SIMPLE 0.987, so `else` carries only the degraded path plus a rare classifier-timeout trickle |
 
 **SIMPLE is a cost lane, and the classifier puts real work in it.** The same
 question in six ordinary phrasings — "explain the difference between a mutex and
@@ -559,7 +560,7 @@ chars, and 60 s of CPU-lane generation is only ~740 tokens against praxis's
 gateway's timeout. Anything that must be quick and correct should be asked of a
 specific model at the gateway, not through the classifier.
 
-Two things this table used to get wrong, both corrected by measurement:
+Three things this table used to get wrong, all corrected by measurement:
 
 - **COMPLEX was on the 8B.** `else` was written when the 8B *was* the only
   accelerator model, so "everything else → 8B" was right then. Adding the 14B
@@ -567,20 +568,47 @@ Two things this table used to get wrong, both corrected by measurement:
   hardest tiers on the smallest accelerator model while MEDIUM got the best.
 - **VAGUE is not a label the shim emits.** The fallback is
   `PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL`, and its trigger is the classifier
-  being unreachable — verified by scaling `classify-shim` to 0, which answered
-  from the 8B in 1.25 s.
+  being unreachable. The 2026-12-16 check that scaled `classify-shim` to 0 and
+  saw the 8B in 1.25 s was **re-examined on 2026-12-17 and is not proof**:
+  `oc scale --replicas=0` returns before the pod stops serving, and with
+  `LLM_D_SC_CACHE=exact` a dying pod answers repeats instantly. Two re-runs of
+  that probe returned the *thinking model* (cache hit on a reused prompt) and the
+  *3B* (a real `SIMPLE` label from the terminating pod) — neither a fallback. The
+  harness now waits for zero pods and uses a prompt no case has seen. See
+  `overlays/rhgaudi3s2/evidence/2026-12-17-selector-fidelity.md`.
+- **The fallback is not the only traffic `else` sees.** In two consecutive
+  11-case runs, one `SIMPLE` row (`simple-greet`) came back from
+  `granite-31-8b-maas` at 1.0 s — praxis deciding its 2 s selector call had
+  failed and taking the default, while the shim's own warm p50/p90/max were
+  0.63/0.79/1.01 s over 30 calls and 30/30 distinct SIMPLE prompts routed
+  correctly. Correct answers, wrong lane: the classifier latency budget is what
+  puts a small share of the cost lane on a card.
 
-**Why REASONING is not on the thinking model yet.** Two reasons, both measured
-in the matrix run. First, praxis runs `model_selection` in `auto_route` and
-overwrites the body `model`, so a client cannot pin a model — asking for
-`qwen3-30b-thinking-maas` by name on a SIMPLE prompt still answered from the 3B.
-Routing REASONING to the thinking model would therefore force it on every
-reasoning-shaped prompt with no opt-out. Second, the thinking model returns
-`message.content: null` when reasoning consumes the whole `max_tokens`, and
-praxis relays the body verbatim, so a client asking for 128 tokens gets a null
-instead of a short answer. Deciding that contract is a precondition, not a
-detail. Meanwhile the model holds a card the router never uses — which is the
-open card question, stated at the end of this file.
+**REASONING is on the thinking 30B, with three costs that are part of the
+deal.** Decided 2026-12-17, applied to `agma-spike` the same day; the canary
+green 5/5 with that row on `qwen3-30b-thinking-maas`. The costs are all measured,
+and a group using this tier should be told all three:
+
+| cost | measurement | what it means for a client |
+|---|---|---|
+| No answer until reasoning ends | `content` is `null` at `max_tokens` 24, 256 and 1024; a real answer appears at ~887 tokens (arithmetic) and ~1651 (a proof) | an OpenAI-shaped client that caps tokens low gets `content: null` and a `reasoning` string. That is the model, not a fault — but it is surprising |
+| It is slow on purpose | 32–53 s for arithmetic, 50–68 s for a proof, ~30 tok/s | client timeouts must be minutes, not seconds. **praxis's accelerator `read_timeout_ms` was raised 60 s → 180 s for this tier**; at 60 s the REASONING tier would have been a guaranteed `504` |
+| Four slots | `--max-num-seqs=4` on that model | a fifth concurrent reasoning request queues. Under load the tier degrades by waiting, not by falling back |
+
+Because praxis runs `model_selection` in `auto_route` and overwrites the body
+`model`, there is no way for a client to *decline* the thinking model on a
+reasoning-shaped prompt: the label decides. A client that wants a fast answer to
+a reasoning-shaped question must call the gateway directly and name a model
+(finding 5 in `overlays/rhgaudi3s2/evidence/2026-12-17-routing-matrix.md`).
+
+**The classifier has no CODE tier, and a custom one is not trustworthy.**
+`llm-d-sc` ships `complexity`, `cost` and `sensitivity`; `--classifier` also
+accepts a path to a taxonomy definition JSON, which loads and classifies — but
+its top-two margins are 0.001–0.4 against the shipped classifier's 0.99–1.14,
+and denser anchors made it worse. Full measurement and schema in
+`overlays/rhgaudi3s2/evidence/2026-12-17-llmd-sc-code-path.md`. So the coder
+model is deployed and reachable **by name at the gateway**, and nothing in the
+router will send it traffic.
 
 **2. Promote a model that is already running but invisible to MaaS.** There is
 now nothing to promote: the five candidates this section used to list were all
@@ -703,23 +731,32 @@ Four things, and the first one is a single command.
 **1. ~~Re-apply `qs-factory` so its map matches `agma-spike`.~~ Done 2026-12-17.**
 It rendered the same `base/` but was applied separately and had been one revision
 behind; `oc apply -k demo/install/factory` brought it level, `oc diff -k` on that
-tree is now clean (0 changed lines), and both tenants report the four-tier map.
+tree is now clean (0 changed lines), and both tenants report the five-entry map.
 Verified end to end in `qs-factory` itself, not just in the demo tenant.
 
-**2. Decide the REASONING tier, and with it the card question.** Three facts now
-sit side by side and only a decision can reconcile them:
+**2. ~~Decide the REASONING tier.~~ Decided and applied 2026-12-17: REASONING
+→ `qwen3-30b-thinking-maas`.** Canary green 5/5 with that row, matrix re-run
+below. This closes the routing half of the question and leaves the **card** half
+sharper than it was:
 
-- `qwen3-30b-thinking-maas` holds a Gaudi card and receives **no** praxis traffic
-  (REASONING takes `else` → the 8B).
-- The granite pair holds **two** cards and its only router traffic is REASONING.
-- praxis cannot be asked for a specific model (`auto_route` overwrites `model`),
-  so "leave it to the client" is not available through the praxis path.
+- The granite pair still holds **two** cards.
+- Its only *tier* was REASONING, which it no longer has. `else` now carries only
+  `PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL`, which fires when the classifier is
+  unreachable or slower than its 2 s budget — measured at a low but nonzero rate:
+  one SIMPLE row out of six across two consecutive graded runs, and 0 out of 30
+  in a dedicated probe
+  (`overlays/rhgaudi3s2/evidence/2026-12-17-selector-fidelity.md`).
+  So this is a trickle, not zero, and it is a cost question rather than a
+  correctness one.
+- So two cards are currently paid for a fallback that is expected to receive
+  approximately no traffic in normal operation.
 
-The options are: map REASONING to the thinking model and drop the granite pair
-to one replica (net −1 card, and the thinking card starts earning); map
-REASONING to the thinking model and keep both granite replicas (no card freed,
-but no tier is wrong); or leave REASONING on the 8B and treat the thinking model
-as direct-gateway-only, in which case its card is pure demonstration.
+The choice is now: **drop the granite pair to one replica** (frees one card,
+fallback still served, and a single replica is enough for a degraded path), or
+**keep both** (fallback survives losing one pod mid-test, at the cost of a card
+nobody uses). Two replicas were justified while REASONING lived there; that
+justification is gone. This is a cluster change and is therefore left
+unexecuted — say the word and it is `--replicas=1` plus the overlay edit.
 
 **3. The vision model, in its own window.** `overlays/rhgaudi3s2/
 models-qwen3-vl-8b.yaml` is reviewed and unapplied. Its five activation steps are
@@ -740,6 +777,37 @@ on the 14B is applied and measured, and 16 parallel requests complete in 2.9 s
 wall because of it.
 
 ## Verification
+
+### 2026-12-17, REASONING tier applied to both tenants (live)
+
+- `oc diff -k` showed exactly four objects in `agma-spike` (map, config,
+  canary script, CronJob) and two in `qs-factory` (map, config) before applying —
+  nothing else, no image churn.
+- `oc apply -k demo/install/overlays/rhgaudi3s2` and
+  `oc apply -k demo/install/factory`, then both rollouts:
+  `deployment "praxis-single" successfully rolled out` in each namespace.
+- Live env, read back from the Deployment, on **both** tenants:
+  `REASONING=publishers/ai-models/models/qwen3-30b-thinking-maas`; and
+  `read_timeout_ms: 180000` is the value in the mounted config, not just the file.
+- `oc diff -k` on both trees afterwards → **0 changed lines**.
+- Canary (a Job created from the CronJob) → `OK: 5 of 5 routed as configured`,
+  REASONING answering from `qwen3-30b-thinking-maas` in 6.5 s with the honest
+  `answer` column reading `<reasoning only> Okay, so I need to prove by induction…`
+  rather than `<no content>`.
+- `qs-factory` spot check on the three short tiers through its own praxis:
+  SIMPLE → `qwen25-3b-maas` 2.2 s, MEDIUM → `qwen3-14b-maas` 1.2 s,
+  COMPLEX → `qwen3-14b-maas` 1.3 s.
+- Graded matrix re-run: 11 cases, including two graded REASONING answers and one
+  tiny-budget case. Numbers in
+  `overlays/rhgaudi3s2/evidence/2026-12-17-reasoning-tier-30b.md`.
+- Two harness defects found and fixed rather than papered over: the fallback
+  probe measured a terminating pod (`scale --replicas=0` returns before the pod
+  stops), and it reused a prompt that the shim's exact-match cache could answer
+  itself. Both recorded in
+  `overlays/rhgaudi3s2/evidence/2026-12-17-selector-fidelity.md`.
+- Both `MaaSSubscription` objects (`maas-unlimited`, `maas-metered`) list all six
+  `MaaSModelRef`s, so no tier is admitted by the router and refused by the
+  gateway.
 
 ### 2026-12-13, with access restored (live)
 

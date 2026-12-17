@@ -41,8 +41,12 @@ browser ──▶ demo console ──▶ Praxis (praxis-single:8080)
                                   Authorization: Bearer <MaaS key>   (injected)
                           MaaS gateway (Kuadrant, :443)
                                │  key → subscription → token quota → metering
-                               ├── qwen25-3b-maas      → CPU
-                               └── granite-31-8b-maas  → Intel accelerator
+                               ├── qwen25-3b-maas          → CPU
+                               ├── granite-31-8b-cpu-maas  → CPU
+                               ├── granite-31-8b-maas      → Intel accelerator
+                               ├── qwen3-14b-maas          → Intel accelerator
+                               ├── qwen3-30b-thinking-maas → Intel accelerator
+                               └── qwen3-coder-30b-a3b-maas→ Intel accelerator
 ```
 
 The separation is the story. Each layer answers exactly one question and holds
@@ -194,15 +198,15 @@ grey-on-grey. Avoid scrolling during beats; everything important above the fold.
 | Demo namespace | `agma-spike` (no NetworkPolicies; `restricted` SCC) |
 | Praxis | `install/base/praxis-single.yaml`, Service `praxis-single:8080`, image `image-registry.openshift-image-registry.svc:5000/agma-spike/praxis-ai-semantic@sha256:5450db6a…` |
 | Praxis config | ConfigMap `praxis-demo-config` (generated from `install/base/config/single.yaml`), key **`single.yaml`** (args are `--config /etc/praxis/single.yaml`) |
-| Praxis env | `PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=…qwen25-3b-maas,MEDIUM=…qwen3-14b-maas,COMPLEX=…qwen3-14b-maas,else=…granite-31-8b-maas` (changed 2026-12-17; this row previously recorded the two-branch map), `PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL=…granite-31-8b-maas`, `MAAS_API_KEY` from `secret/maas-api-key` |
+| Praxis env | `PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=…qwen25-3b-maas,MEDIUM=…qwen3-14b-maas,COMPLEX=…qwen3-14b-maas,REASONING=…qwen3-30b-thinking-maas,else=…granite-31-8b-maas` (changed 2026-12-17; this row previously recorded the two-branch map), `PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL=…granite-31-8b-maas`, `MAAS_API_KEY` from `secret/maas-api-key` |
 | Praxis TLS | `runtime.upstream_ca_file: /etc/praxis-ca/service-ca.crt`, mounted from ConfigMap `openshift-service-ca.crt`; startup log must say `upstream_ca_file=Some(...)` |
 | Classifier | `deploy/classify-shim`, Service `classify-shim:8081`, `POST /classify`, gRPC target `bakeoff-llm-d-sc.ai-models.svc:50051` |
 | llm-d-sc | gRPC **only** (50051). No HTTP, no metrics endpoint — a UI cannot scrape it; its output is only visible via the shim's `ranked` array |
 | MaaS gateway | `maas-default-gateway-data-science-gateway-class.openshift-ingress.svc:443` — **443 only; 8443 hangs** (burned one 120s timeout already) |
 | MaaS key | Secret `agma-spike/maas-api-key`, key `MAAS_API_KEY`, subscription `maas-unlimited` (100,000,000 tok/1h since 2026-12-17; was 1,000,000) |
 | Quota scene | Subscription `maas-metered` exists: 120 tokens / 1m per model |
-| Models | `qwen25-3b-maas` (no accelerator request → CPU), `granite-31-8b-maas` (1 × `habana.ai/gaudi`) |
-| Accelerator capacity | 8 allocatable, **8 held** (two are `granite`) — do **not** count on scheduling anything new |
+| Models | six registered, all `Ready`: `qwen25-3b-maas` and `granite-31-8b-cpu-maas` (no accelerator request → CPU), and `granite-31-8b-maas`, `qwen3-14b-maas`, `qwen3-30b-thinking-maas`, `qwen3-coder-30b-a3b-maas` (1 × `habana.ai/gaudi` each). The router sends traffic to four of them; the coder and the CPU 8B are reachable **by name at the gateway** only |
+| Accelerator capacity | 8 allocatable, **5 held** (granite ×2, 14B, thinking 30B, coder), **3 free** — a vision model is the plan for one of them, and it is unapplied |
 
 Minting a key (must go through the gateway; `maas-api` directly 500s because
 Authorino injects `X-MaaS-Username`):
@@ -237,16 +241,23 @@ Define beats in `demo/ui/beats.yaml`:
   expect: {label: SIMPLE, model: qwen25-3b-maas, pool: cpu, http: 200}
 - id: medium-accel
   prompt: "Write a Python function that reads a CSV file and returns the total of one column."
-  expect: {label: MEDIUM, model: granite-31-8b-maas, pool: accelerator, http: 200}
+  expect: {label: MEDIUM, model: qwen3-14b-maas, pool: accelerator, http: 200}
 - id: complex-accel
   prompt: "Design a microservices architecture for an online store with inventory, orders and payments."
-  expect: {label: COMPLEX, model: granite-31-8b-maas, pool: accelerator, http: 200}
+  expect: {label: COMPLEX, model: qwen3-14b-maas, pool: accelerator, http: 200}
 - id: reasoning-accel
   prompt: "Prove by induction that the sum of 1 to n equals n(n+1)/2."
-  expect: {label: REASONING, model: granite-31-8b-maas, pool: accelerator, http: 200}
+  expect: {label: REASONING, model: qwen3-30b-thinking-maas, pool: accelerator, http: 200}
+  # FILMING NOTE, and it is not cosmetic. This row is the thinking model: at a
+  # small max_tokens it returns `message.content: null` and puts the work in
+  # `message.reasoning`, and it takes 30-70 s. Send it 2048 tokens, raise the
+  # client timeout above 180 s, and either show the `reasoning` field on purpose
+  # with one sentence of narration ("a reasoning model thinks before it answers,
+  # so the answer field stays empty while it does") or cut the row. A viewer who
+  # sees an empty answer and no explanation reads it as a broken demo.
 - id: vague-medium
   prompt: "Summarise the tradeoffs of batching requests at the gateway."
-  expect: {label: MEDIUM, model: granite-31-8b-maas, pool: accelerator, http: 200}
+  expect: {label: MEDIUM, model: qwen3-14b-maas, pool: accelerator, http: 200}
 - id: admission-metered
   do: mint-key(subscription=maas-metered) then send 4 identical chat requests
   expect: {http: [200,200,200,429]}      # tokens 120/1m
@@ -301,9 +312,10 @@ Rules:
   "p95", "throughput", or "production latency".
 - The 36× decode gap on identical weights is already recorded in
   `migration/latency-baseline.md`; you may cite that file, not invent a new one.
-- The **8B-vs-14B** distinction does not exist in this demo. There is no 14B
-  model in the two-branch map; `demo/maas-model-qwen3-14b.yaml` is unapplied
-  annex. Do not imply otherwise.
+- The **8B-vs-14B** distinction does not exist in this demo's two-branch map.
+  A 14B *is* deployed on `rhgaudi3s2` as `qwen3-14b-maas`, but only the
+  five-entry host map routes to it — the stock `base/` map does not. Do not
+  imply the two-branch demo is testing a 14B.
 
 Vocabulary: say **"Intel accelerator"** in prose. Do not name the product line,
 and do not mention NVIDIA or AMD anywhere.

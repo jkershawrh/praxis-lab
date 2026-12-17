@@ -59,7 +59,7 @@ EXPECTED = {
     "SIMPLE": "qwen25-3b-maas",
     "MEDIUM": "qwen3-14b-maas",
     "COMPLEX": "qwen3-14b-maas",
-    "REASONING": "granite-31-8b-maas",  # the known gap: `else` still points here
+    "REASONING": "qwen3-30b-thinking-maas",
 }
 FALLBACK_MODEL = "granite-31-8b-maas"  # PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL
 
@@ -137,10 +137,22 @@ CASES = [
     ("complex-short", "COMPLEX", "design a fault-tolerant queue in Go", 64,
      nonempty, "same prompt, tiny budget: does it truncate cleanly or 500"),
 
+    # REASONING gets 2048 tokens because a thinking model spends the first
+    # several hundred on reasoning before it writes `content` at all. Measured
+    # on this node: content is `null` at 24, 256 and 1024 for a proof, and
+    # appears at 2048 (1651 tokens, 50.7 s). A case with a smaller budget would
+    # grade the harness, not the model.
     ("reasoning-proof", "REASONING", "prove that the square root of 2 is irrational", 2048,
-     longer_than(400), "the label asks for a proof; the model behind it is not a reasoning model"),
-    ("reasoning-arith", "REASONING", "solve this step by step: 17 * 23 minus 19 * 21", 512,
-     numeric_answer(-8), "17*23=391, 19*21=399, answer -8"),
+     longer_than(400), "the label asks for a proof: reasoning must condense into a real answer"),
+    ("reasoning-arith", "REASONING", "solve this step by step: 17 * 23 minus 19 * 21", 2048,
+     numeric_answer(-8), "17*23=391, 19*21=399, answer -8; 887 tokens, 32 s"),
+    # The tier's known sharp edge, graded rather than assumed: a small budget
+    # must return a clean `content: null` plus reasoning, not a 500.
+    ("reasoning-tiny-budget", "REASONING", "prove that the square root of 2 is irrational", 64,
+     lambda content, body: (body.get("choices", [{}])[0].get("message", {}).get("reasoning")
+                            not in (None, ""),
+                            "reasoning present" if body.get("choices") else "no choices"),
+     "63 tokens of budget: must return reasoning with content=null, not a 500"),
 ]
 
 
@@ -192,6 +204,18 @@ def run_matrix():
     for tag, want_label, prompt, max_tokens, grader, note in CASES:
         got_label = label_of(prompt)
         code, raw, secs = ask(prompt, max_tokens)
+        retried = None
+        if code == 500:
+            # The idle-500 documented in overlays/rhgaudi3s2/evidence/
+            # 2026-12-17-idle-500-trigger.md: a 23-byte `Internal Server
+            # Error.` body after ~0.2 s, caused by the classify shim's 200 ms
+            # auth budget expiring, unrelated to which model was chosen. It hit
+            # two long thinking-model requests purely because they were the
+            # slowest ones to arrive at a cold auth path. Retry once and record
+            # that the row needed it -- a harness that fails on a known
+            # intermittent trains people to ignore it.
+            retried = "500"
+            code, raw, secs = ask(prompt, max_tokens)
         try:
             body = json.loads(raw)
         except Exception:  # noqa: BLE001
@@ -216,6 +240,8 @@ def run_matrix():
                 problems.append(detail)
 
         verdict = "PASS" if not problems else "FAIL: " + "; ".join(problems)
+        if retried and code == 200:
+            verdict += " (after one idle-500 retry)"
         if problems:
             failures.append((tag, problems))
         print(f"{tag:17} {got_label:10} {model:22} {code:<5} {secs:6.1f} {tps:>6}  {verdict}")
@@ -223,7 +249,7 @@ def run_matrix():
                      "secs": round(secs, 2), "completion_tokens": ctok,
                      "tok_per_s": None if tps == "-" else float(tps),
                      "content_head": (content or "")[:300],
-                     "problems": problems, "note": note})
+                     "retried_after": retried, "problems": problems, "note": note})
     return rows, failures
 
 
@@ -278,7 +304,30 @@ def run_fallback(namespace="agma-spike"):
         scale(0)
         subprocess.run(["oc", "-n", namespace, "rollout", "status", "deploy/classify-shim",
                         "--timeout=90s", "--request-timeout=120s"], check=False, capture_output=True)
-        code, raw, secs = ask("prove that the square root of 2 is irrational", 64)
+        # `scale --replicas=0` returns as soon as the desired count is recorded;
+        # the pod keeps serving through its termination grace period. Probing
+        # then measures a dying pod, not an absent one. Observed 2026-12-17: the
+        # probe came back from qwen25-3b-maas in 7.2 s, i.e. a real (mislabelled
+        # SIMPLE) answer from a shim that was supposed to be gone. Wait for the
+        # pod count to reach zero before asking -- otherwise this section grades
+        # the race, not the fallback.
+        for _ in range(60):
+            out = subprocess.run(["oc", "-n", namespace, "get", "pods",
+                                  "-l", "app=classify-shim", "-o", "name",
+                                  "--request-timeout=40s"],
+                                 check=False, capture_output=True, text=True).stdout
+            if not out.strip():
+                break
+            time.sleep(2)
+        # The prompt must be one that appears NOWHERE else in this harness.
+        # praxis caches classifications by prompt text, so re-using a prompt
+        # that an earlier case already graded answers from the cache, never
+        # calls the (now absent) shim, and routes on the cached label -- which
+        # looks like a successful fallback and is not one. Observed 2026-12-17:
+        # this probe reused the proof prompt and came back from
+        # qwen3-30b-thinking-maas in 2.7 s with the shim at 0 replicas.
+        code, raw, secs = ask(
+            "what are the trade-offs of eventual consistency in a distributed database", 64)
         try:
             model = json.loads(raw).get("model", "-")
         except Exception:  # noqa: BLE001

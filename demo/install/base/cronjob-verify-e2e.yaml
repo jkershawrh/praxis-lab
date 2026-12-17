@@ -73,6 +73,19 @@ spec:
                 # change and the canary still knows which branch moved.
                 - name: COMPLEX_MODEL
                   value: qwen3-14b-maas
+                # REASONING takes the thinking 30B (2026-12-17), which is the
+                # decision this canary exists to police. Two consequences worth
+                # knowing when this row fails:
+                #
+                #   * that tier emits `content: null` until its reasoning
+                #     finishes, so the log shows "<reasoning only> ..." rather
+                #     than an answer. That is the model, not the stack.
+                #   * the model runs `--max-num-seqs=4`, so a busy node can make
+                #     this row the slow one. The script caps it at 90 s; praxis
+                #     allows 180 s for the accelerator cluster so that a real
+                #     proof is not cut at the timeout.
+                - name: REASONING_MODEL
+                  value: qwen3-30b-thinking-maas
               resources:
                 requests:
                   cpu: 50m

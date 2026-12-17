@@ -39,30 +39,56 @@ spec:
           env:
             - name: PRAXIS_SEMANTIC_SELECTOR_URL
               value: http://classify-shim:8081/classify
+            # 2 s, against a shim whose warm cost is 0.51-1.01 s over 30 calls
+            # (p50 0.63, p90 0.79). That leaves ~1 s of headroom, and the headroom
+            # is not always enough: one graded SIMPLE row in two consecutive runs
+            # came back from the default model instead, which is what a timeout
+            # looks like from outside. Raising this is the cheap mitigation if a
+            # group sees it often; it was left at 2 s because one observation is
+            # not a distribution. See
+            # overlays/rhgaudi3s2/evidence/2026-12-17-selector-fidelity.md.
             - name: PRAXIS_SEMANTIC_SELECTOR_TIMEOUT
               value: 2s
-            # Four labels, but only three distinct models, and that is the point.
+            # Four labels, four models, one model per tier. As applied 2026-12-17.
             #
             # SIMPLE -> the CPU 3B: cheap, and the only branch where cost beats
-            # quality. Everything else is one card away from the 14B, which is
-            # the fastest model on the node (59-62 tok/s measured sustained).
+            # quality. It is a cost lane, not a fast lane -- ~1 s for trivia,
+            # ~30 s for a paragraph -- and the classifier puts real questions in
+            # it (see overlays/rhgaudi3s2/evidence/2026-12-17-routing-matrix.md).
             #
-            # MEDIUM and COMPLEX both go to the 14B (pinned 2026-12-17). Before
-            # that, only SIMPLE and `else` existed, so both of those labels fell
-            # through to the 8B. `else` was correct when the 8B *was* the only
-            # accelerator model; adding the 14B and the coder silently inverted
-            # it, so the two hardest tiers got the smallest accelerator model
-            # while MEDIUM would have got the best one. The classifier labels
+            # MEDIUM and COMPLEX both go to the 14B, the fastest model on the
+            # node (59-62 tok/s sustained). Before that pin, only SIMPLE and
+            # `else` existed, so both labels fell through to the 8B: `else` was
+            # correct when the 8B *was* the only accelerator model, and adding
+            # the 14B and the coder inverted it silently. The classifier labels
             # complexity, not domain, so COMPLEX does not imply code -- routing
             # it to the coder would misfile complex prose just as badly.
             #
-            # REASONING is deliberately still on `else`, i.e. the 8B, and that
-            # is a known open item rather than an oversight: the thinking model
-            # returns message.content = null when reasoning eats max_tokens,
-            # praxis relays the body verbatim, and moving REASONING there without
-            # deciding that client contract would turn a slow answer into a null.
+            # REASONING -> the thinking 30B. This is the one tier where a slow
+            # answer is the point, and it is now the only traffic on that card.
+            # Three measured facts a reader of this file needs:
+            #
+            #   * `message.content` is null until reasoning finishes. At
+            #     max_tokens=24/256/1024 the reply is reasoning only, and the
+            #     answer appears at ~887 tokens for arithmetic, ~1650 for a
+            #     proof. praxis relays the body verbatim, so a client with a
+            #     small budget gets content=null -- correct behaviour for a
+            #     reasoning model, surprising for an OpenAI-shaped client.
+            #   * A proof takes 50-68 s. That is why maas-accel's
+            #     read_timeout_ms in ../config/single.yaml is 180 s, not 60 s:
+            #     at 60 s the REASONING tier would have been a guaranteed 504.
+            #   * `--max-num-seqs=4` on that model means four concurrent
+            #     reasoning requests, then queueing. Client timeouts should
+            #     assume it.
+            #
+            # `else` therefore now carries only the degraded path -- the
+            # classifier being unreachable, or slower than the 2 s selector
+            # budget below -- and the default model. That trickle is real but
+            # small: one graded SIMPLE row in six across two consecutive runs,
+            # and 0 in 30 in a dedicated probe. See
+            # overlays/rhgaudi3s2/evidence/2026-12-17-selector-fidelity.md.
             - name: PRAXIS_SEMANTIC_SELECTOR_MAP
-              value: SIMPLE=publishers/ai-models/models/qwen25-3b-maas,MEDIUM=publishers/ai-models/models/qwen3-14b-maas,COMPLEX=publishers/ai-models/models/qwen3-14b-maas,else=publishers/ai-models/models/granite-31-8b-maas
+              value: SIMPLE=publishers/ai-models/models/qwen25-3b-maas,MEDIUM=publishers/ai-models/models/qwen3-14b-maas,COMPLEX=publishers/ai-models/models/qwen3-14b-maas,REASONING=publishers/ai-models/models/qwen3-30b-thinking-maas,else=publishers/ai-models/models/granite-31-8b-maas
             - name: PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL
               value: publishers/ai-models/models/granite-31-8b-maas
             - name: PRAXIS_SEMANTIC_SELECTOR_ALLOW_PRIVATE

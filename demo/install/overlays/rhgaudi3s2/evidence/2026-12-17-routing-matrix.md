@@ -118,6 +118,15 @@ So the degraded path is real and named: with no label available, praxis uses
 `PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL`, and it answered in 1.25 s. A group can
 be told that a classifier outage costs them the fast lane, not the service.
 
+> **Re-examined later the same day, and this check does not prove it.**
+> `oc scale --replicas=0` returns before the pod stops serving, so a terminating
+> shim answered the probe; with `LLM_D_SC_CACHE=exact` it can even answer from
+> memory. Two re-runs produced the *thinking model* (cache hit) and the *3B* (a
+> real `SIMPLE` label) — neither a fallback. `base/scripts/routing-matrix.py` now
+> waits for zero pods and uses an unseen prompt. See
+> `2026-12-17-selector-fidelity.md`; the result of the corrected probe is
+> recorded there, not here.
+
 ## Three findings that change what the group should be told
 
 ### 1. Gibberish is not a fallback — it is SIMPLE
@@ -160,6 +169,12 @@ REASONING, while a third card sits behind an unreachable model.
 
 That is the open decision, and it is now stated with measurements rather than
 by inference. It is not taken in this document.
+
+> **Resolved later the same day.** REASONING now maps to
+> `qwen3-30b-thinking-maas` on both tenants, and the card earns its keep. The
+> consequence is that the granite pair's second replica is now the open card
+> question rather than this one — see `2026-12-17-reasoning-tier-30b.md` and
+> `../../STAGING.md`.
 
 ### 4. The 3B/14B boundary is brittle, and a misroute costs quality *and* time
 
@@ -235,3 +250,55 @@ not a limitation: praxis picks for you, the gateway obeys you.
   still be mediocre.
 - `qs-factory` was **not** on this map when the matrix ran (it renders the same
   base but had not been re-applied); see the note in `STAGING.md`.
+
+---
+
+## Update, later the same day: the five-entry map, REASONING on the 30B
+
+The table above is the four-entry map. After REASONING moved to
+`qwen3-30b-thinking-maas` (both tenants), the same harness was re-run with that
+row added and two REASONING answers graded for content, not just for a 200:
+
+| case | label | model | http | s | tok/s | verdict |
+|---|---|---|---|---|---|---|
+| `simple-math` | SIMPLE | `qwen25-3b-maas` | 200 | 1.7 | 5.4 | PASS |
+| `simple-fact` | SIMPLE | `qwen25-3b-maas` | 200 | 1.4 | 5.7 | PASS |
+| `simple-greet` | SIMPLE | `qwen25-3b-maas` | 200 | 2.3 | 6.8 | PASS |
+| `medium-explain` | MEDIUM | `qwen3-14b-maas` | 200 | 4.9 | 52.5 | PASS |
+| `medium-compare` | MEDIUM | `qwen3-14b-maas` | 200 | 5.3 | 48.1 | PASS |
+| `medium-summarize` | MEDIUM | `qwen3-14b-maas` | 200 | 1.3 | 27.0 | PASS |
+| `complex-design` | COMPLEX | `qwen3-14b-maas` | 200 | 9.8 | 52.2 | PASS |
+| `complex-short` | COMPLEX | `qwen3-14b-maas` | 200 | 2.1 | 30.8 | PASS |
+| `reasoning-proof` | REASONING | `qwen3-30b-thinking-maas` | 200 | 46.3 | 27.5 | PASS — real answer at 2048 tokens |
+| `reasoning-arith` | REASONING | `qwen3-30b-thinking-maas` | 200 | 42.6 | 31.5 | PASS — arithmetic correct |
+| `reasoning-tiny-budget` | REASONING | `qwen3-30b-thinking-maas` | 200 | 3.2 | 19.7 | PASS — 64 tokens: reasoning present, `content` null, no `500` |
+
+**11 of 11.** Same shape as before for the four short tiers — one sample each,
+`--max-num-seqs=32` on the 14B still making the MEDIUM rows cheap — with the
+three REASONING rows costing 3–46 s.
+
+```
+== concurrency ==
+  16 parallel  label=MEDIUM    200s=16/16  wall= 3.9s  models={'qwen3-14b-maas': 16}
+   8 parallel  label=SIMPLE    200s= 8/8   wall= 1.9s  models={'qwen25-3b-maas': 8}
+
+== cold window: idle 95s, then one request ==
+  first request after idle: http=200 in 1.83s
+
+== classifier down ==
+  shim at 0 replicas: http=200 model=granite-31-8b-maas in 2.29s  PASS
+```
+
+The fallback line is the one worth reading twice: the earlier version of this
+probe was invalid (it measured a terminating pod, and reused a prompt the shim's
+exact-match cache could answer). It now waits for zero pods and uses an unseen
+prompt, and it passes — see `2026-12-17-selector-fidelity.md`.
+
+`qs-factory` **was** on this map for this run (both tenants applied and rolled
+out the same day), and its three short tiers were spot-checked separately:
+SIMPLE 2.2 s, MEDIUM 1.2 s, COMPLEX 1.3 s, each on the expected model.
+
+What the REASONING rows do **not** say: that the tier is usable at any token
+budget. At 64 tokens the answer field is empty and only reasoning comes back.
+The grading, the null-content contract and the timeout arithmetic are in
+`2026-12-17-reasoning-tier-30b.md`; this file only records that the route holds.

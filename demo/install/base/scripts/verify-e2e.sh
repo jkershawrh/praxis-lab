@@ -23,6 +23,11 @@
 #                 exactly as before.
 #   COMPLEX_MODEL model the COMPLEX branch must resolve to, when the map pins
 #                 one. Same default rule as MEDIUM_MODEL.
+#   REASONING_MODEL
+#                 model the REASONING branch must resolve to, when the map pins
+#                 one. Same default rule. rhgaudi3s2 pins this to the thinking
+#                 30B, which does not emit `content` at the 256-token budget
+#                 used here -- see the note above `run`.
 #   ACCEL_MODEL   model every other branch must resolve to
 #
 # All are set in the CronJob's env and must match PRAXIS_SEMANTIC_SELECTOR_MAP
@@ -37,6 +42,7 @@ CPU_MODEL=${CPU_MODEL:-qwen25-3b-maas}
 ACCEL_MODEL=${ACCEL_MODEL:-granite-31-8b-maas}
 MEDIUM_MODEL=${MEDIUM_MODEL:-$ACCEL_MODEL}
 COMPLEX_MODEL=${COMPLEX_MODEL:-$ACCEL_MODEL}
+REASONING_MODEL=${REASONING_MODEL:-$ACCEL_MODEL}
 failures=0
 
 label_of() {
@@ -48,9 +54,19 @@ label_of() {
     | /usr/bin/sed -n 's/^{"label": *"\([^"]*\)".*/\1/p'
 }
 
+# run <tag> <prompt> [max_tokens]
+#
+# The budget is per prompt because one tier is not OpenAI-shaped. A thinking
+# model spends its first tokens on reasoning and only then writes `content`, so
+# at the 24-token budget the other tiers use, `content` comes back as JSON
+# `null` -- correct for the model, and indistinguishable from a broken stack in
+# a log line. REASONING therefore gets 256 tokens: still cheap, enough to see
+# it thinking, and the *answer* is deliberately not waited for here. This is a
+# routing canary; the graded answer check is scripts/routing-matrix.py, which
+# gives that tier 2048 tokens and grades the content.
 run() {
-  tag="$1"; prompt="$2"
-  body=$(printf '{"model":"client-sent-name","messages":[{"role":"user","content":"%s"}],"max_tokens":24}' "$prompt")
+  tag="$1"; prompt="$2"; budget="${3:-24}"
+  body=$(printf '{"model":"client-sent-name","messages":[{"role":"user","content":"%s"}],"max_tokens":%s}' "$prompt" "$budget")
 
   label=$(label_of "$prompt")
 
@@ -60,6 +76,14 @@ run() {
   json=$(printf '%s' "$out" | /usr/bin/sed '$d')
   model=$(printf '%s' "$json" | /usr/bin/sed -n 's/.*"model":"\([^"]*\)".*/\1/p')
   content=$(printf '%s' "$json" | /usr/bin/sed -n 's/.*"content":"\([^"]*\)".*/\1/p' | /usr/bin/cut -c1-42)
+  # A reasoning model returns content=null and puts its work in `reasoning`.
+  # Report that as what it is, not as `<no content>`: the difference between
+  # "the model is thinking" and "the stack returned an empty body" is the whole
+  # reason this column exists.
+  if [ -z "$content" ]; then
+    reasoning=$(printf '%s' "$json" | /usr/bin/sed -n 's/.*"reasoning":"\([^"]*\)".*/\1/p' | /usr/bin/cut -c1-42)
+    [ -n "$reasoning" ] && content="<reasoning only> $reasoning"
+  fi
 
   printf '%-10s label=%-10s http/%-22s model=%-22s %s\n' \
     "$tag" "${label:-UNAVAILABLE}" "$meta" "${model:-NONE}" "${content:-<no content>}"
@@ -72,10 +96,11 @@ run() {
   # the model ACCEL_MODEL names.
   code=${meta%% *}
   case "$label" in
-    SIMPLE)  expected=$CPU_MODEL ;;
-    MEDIUM)  expected=$MEDIUM_MODEL ;;
-    COMPLEX) expected=$COMPLEX_MODEL ;;
-    *)       expected=$ACCEL_MODEL ;;
+    SIMPLE)    expected=$CPU_MODEL ;;
+    MEDIUM)    expected=$MEDIUM_MODEL ;;
+    COMPLEX)   expected=$COMPLEX_MODEL ;;
+    REASONING) expected=$REASONING_MODEL ;;
+    *)         expected=$ACCEL_MODEL ;;
   esac
 
   if [ "$code" != "200" ]; then
@@ -123,7 +148,10 @@ echo "prompt                                       label      http/time         
 run SIMPLE    "What is the capital of Portugal?"
 run MEDIUM    "Write a Python function that reads a CSV file and returns the total of one column."
 run COMPLEX   "Design a microservices architecture for an online store with inventory, orders and payments."
-run REASONING "Prove by induction that the sum of 1 to n equals n(n+1)/2."
+# 256, not 24: see the note on `run`. The prompt is short enough that the
+# thinking model reaches a real answer inside its own budget, but this script
+# does not require that -- only the label and the model are asserted.
+run REASONING "Prove by induction that the sum of 1 to n equals n(n+1)/2." 256
 run VAGUE     "Summarise the tradeoffs of batching requests at the gateway."
 
 if [ "$ASSERT" = "1" ]; then
