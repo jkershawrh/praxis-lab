@@ -293,7 +293,7 @@ its duration, and a 429 still means something specific:
 | Component | Requests | Limits | Notes |
 |---|---|---|---|
 | `qwen25-3b-maas` (CPU) | 8 CPU, 24Gi | 48 CPU, 32Gi | The 8-core request is what blocks a second replica |
-| `granite-31-8b-maas` | 1 CPU, 32Gi, 1 accelerator (overlay; base declares 4 CPU) | 16 CPU, 64Gi, 1 accelerator | 8 cards allocatable on this node, **0 free**; the pair holds 2. A second replica only fits because the CPU *request* drops to 1 on a 98%-requested node |
+| `granite-31-8b-maas` | 1 CPU, 32Gi, 1 accelerator (overlay; base declares 4 CPU) | 16 CPU, 64Gi, 1 accelerator | 8 cards allocatable on this node, **3 free** as of 2026-12-17 (see below); the pair holds 2, and `granite-31-8b-accel-predictor` holds a third. A second replica only fits because the CPU *request* drops to 1 on a 98%-requested node |
 | `praxis-single` | 100m, 128Mi | 2 CPU, 512Mi | Measured ~10 millicores at 128 concurrent |
 | `classify-shim` | 50m, 128Mi | 500m, 256Mi | ~130–200 rps capacity, ~10–14× the tuned CPU pool |
 
@@ -303,6 +303,76 @@ a tuning problem. This node is now at 98% of allocatable CPU *requests* while
 using ~30% of its cores, which is why the second accelerator replica is cheap in
 practice and fragile on paper: it holds only because nothing else large lands on
 the node.
+
+**Accelerator release, 2026-12-17.** Three cards were freed and are available
+now: the two bare pods `kv-ladder-bench/gpu-llama` and `gpu-offload` were deleted
+(no ownerReference, so nothing recreates them; their specs were captured first),
+and `rhxintel-loan/tca-qwen3-coder-candidate` was scaled 1 → 0. The remaining
+holders are granite ×3, and one each for `llama-31-8b-accel-predictor` and
+`qwen3-14b-predictor`. `kv-ladder-bench/kv-ladder-router-kserve` is `Ready:
+False` and holds **no** card — its two replicas are `Pending` on a node-affinity
+mismatch, which is unrelated to accelerator capacity and should not be cited as
+evidence of starvation.
+
+## Handoff: the `qs-factory` stack, verified 2026-12-17
+
+`qs-factory` already runs the whole chain — `praxis-single` (1/1) and
+`classify-shim` (1/1) — and is wired to the gateway models:
+
+```
+PRAXIS_SEMANTIC_SELECTOR_URL=http://classify-shim:8081/classify
+PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=publishers/ai-models/models/qwen25-3b-maas,else=publishers/ai-models/models/granite-31-8b-maas
+MAAS_API_KEY=<from Secret>
+```
+
+Both branches were measured end to end through `port-forward`:
+
+| prompt | routed to | result |
+|---|---|---|
+| trivial (`reply with exactly: ready`) | `qwen25-3b-maas` | `200`, 0.91–1.37 s |
+| COMPLEX (microservices design) | `granite-31-8b-maas` | `200`, 1.78 s |
+
+The selector **overrides** whatever `model` the client sends: a trivial prompt
+that asked for `granite` still answered from `qwen`. That is the design, not a
+fault — read `x-gateway-model-name` on the response to see which model answered.
+
+**There is no Route and none is needed**, because the caller runs in a namespace
+on this cluster. Two consequences worth stating plainly:
+
+- The gateway Services in `openshift-ingress` are `ClusterIP`, so they are
+  reachable from a pod and **not** from a laptop over the VPN. The VPN reaches
+  the API server and the `*.apps` Routes, not ClusterIP. From a workstation, use
+  `oc port-forward`.
+- `qs-factory` has `pod-security.kubernetes.io/{audit,warn}=restricted` but **no
+  `enforce` label**, so restrictive manifests produce warnings rather than
+  rejections. (This differs from `agma-spike`, which enforces restricted and
+  rejects pinned UIDs.)
+
+Calling a model directly, from any pod:
+
+```
+POST https://maas-default-gateway-data-science-gateway-class.openshift-ingress.svc.cluster.local/ai-models/qwen25-3b-maas/v1/chat/completions
+Authorization: Bearer $(oc whoami -t)
+X-MaaS-Subscription: maas-unlimited
+```
+
+Two details that look like bugs and are not:
+
+- **`X-MaaS-Subscription` is required** once the identity holds more than one
+  subscription. Without it: `403 user has access to multiple subscriptions, must
+  specify subscription using X-MaaS-Subscription header`. The value is the short
+  name (`maas-unlimited`); the fully-qualified key
+  (`models-as-a-service/maas-unlimited@ai-models/qwen25-3b-maas`) returns
+  `403 requested subscription not found`.
+- **A cluster token works as the bearer** through the `kubernetesTokenReview`
+  branch, so a user with an account needs no API key: measured `200` in 1.05 s
+  with no key minted. Which subscription applies is still the one named on the
+  request (or on the key, when a key is used) — see "Quota policy" above.
+
+Traps to repeat to anyone new: Praxis writes **no log line for a successful
+request** and its image has no shell, so empty logs and a failed `exec` are
+normal; the idle-`500` (bare `Internal Server Error.`, 23 bytes, first request
+after a gap) is retry-once, not their code.
 
 ## Deferred until after staging
 
