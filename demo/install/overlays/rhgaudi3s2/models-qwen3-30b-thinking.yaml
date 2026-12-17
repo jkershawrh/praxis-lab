@@ -29,6 +29,25 @@
 # long time, so a larger queue buys almost nothing; four concurrent thinkers is
 # already more than a small group will queue.
 #
+# --reasoning-parser=qwen3 splits the chain of thought out of `content` and into
+# a sibling field, so `content` holds just the answer. Without it the model still
+# thinks, but the thinking is glued to the front of the answer and every client
+# has to strip it.
+#
+# Two things about the split that will otherwise be reported as bugs:
+#
+#   - The field is named `reasoning`, **not** `reasoning_content`. vLLM 0.24
+#     uses the newer name; most OpenAI-compatible clients and SDKs know only
+#     `reasoning_content`, and silently ignore anything they do not recognise.
+#     A client that wants the thinking has to read the raw JSON.
+#   - `message.content` is `null` -- not empty, absent -- when the reasoning
+#     consumes the whole `max_tokens` budget. A small `max_tokens` therefore
+#     produces a 200 with no visible answer, which looks like a broken model.
+#     Give this model 2000+ tokens, or check `finish_reason == "length"`.
+#
+# `usage.completion_tokens` counts reasoning tokens, so MaaS metering is
+# unaffected by the split; a short answer can still bill ~900 tokens.
+#
 # All 360 architectures in this image are supported, but the HPU PagedAttention
 # backend caps attention head width at 256 (see
 # evidence/2026-12-17-gemma-26b-unsupported.md). This model's head_dim is 128.
@@ -69,6 +88,7 @@ spec:
           - --dtype=bfloat16
           - --max-model-len=32768
           - --max-num-seqs=4
+          - --reasoning-parser=qwen3
           - --enable-force-include-usage
         resources:
           requests:

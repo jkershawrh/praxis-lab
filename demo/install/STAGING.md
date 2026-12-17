@@ -230,15 +230,23 @@ and the root `README.md` are the ones kept current.
    5xx, and the 300 s timeout is worth re-checking against the real tokenizer
    latency.
 
-9. **The thinking model's startup probe is shorter than its cold start.** The
-   `LLMInferenceService` sets `periodSeconds 10 × failureThreshold 60` = 600 s.
-   At 32768 context that model needs ~10 min of weight load plus a 90-step
-   prompt warmup, which overruns the budget, so the pod is killed once (exit
-   `137`, reason `Error` — *not* `OOMKilled`) and only succeeds on the second
-   attempt because the weights are then in page cache. Any cold start, including
-   a node drain, pays that double restart and reads like an OOM if you go by the
-   exit code alone. Fixed by raising the probe budget on that one model; see
-   `overlays/rhgaudi3s2/evidence/2026-12-17-14b-and-thinking-30b.md` §4.
+9. **The thinking model returns `null` as its answer if you cap it too low.**
+   Not a defect, a shape, but it reads as one. With `--reasoning-parser=qwen3`
+   the chain of thought lands in `message.reasoning` and the answer in
+   `message.content` — and when the reasoning spends the whole `max_tokens`
+   budget, `content` is **`null`**, with `finish_reason: length`. An 800-token
+   cap on a real question did exactly that. Give this model 2000+ tokens on
+   anything non-trivial, or check `finish_reason` before believing an empty
+   answer. Note also that the field is `reasoning`, **not** the
+   `reasoning_content` most OpenAI-compatible clients know: they ignore unknown
+   fields silently, so the thinking is invisible to them. Reasoning tokens are
+   billed in `usage.completion_tokens` — a four-character answer cost 932.
+   Detail in `overlays/rhgaudi3s2/evidence/2026-12-17-14b-and-thinking-30b.md`
+   §7.
+
+   (Its startup probe was also too short — 600 s for a cold start that needs
+   ~14 min, so the pod was killed once per cold start. Raised to 1500 s and
+   rolled on 2026-12-17; same evidence file, §4.)
 
 `/ready` still cannot see a misroute, and never will: it reports process and
 config health, not routing. The Job plus the alert close that window, and both
@@ -455,6 +463,9 @@ Three properties of the set are worth knowing before changing it:
   8192 or 16384. Long-document work has exactly one home.
 - **Four thinking requests at once is the ceiling** on the thinking model
   (`--max-num-seqs=4`), and eight on the coder.
+- **The thinking model answers in two fields.** `message.reasoning` is the
+  chain of thought, `message.content` is the answer, and `content` is `null` if
+  the reasoning used up `max_tokens`. Give it 2000+ tokens. See open item 9.
 
 All of the above is measured, not estimated:
 `overlays/rhgaudi3s2/evidence/2026-12-17-14b-and-thinking-30b.md` has the raw

@@ -109,8 +109,19 @@ succeeded because the weights were in page cache by then — which means the
 failure recurs on any cold start, including a node drain.
 
 This is a real defect, not a one-off: it costs a double restart (~30 min) and
-looks like an OOM if you only read the exit code. The fix is a longer
-`startupProbe`, tracked separately from this record.
+looks like an OOM if you only read the exit code.
+
+**Fixed the same day.** The overlay now sets an explicit `startupProbe` with
+`periodSeconds 10 × failureThreshold 150` = 1500 s on this model only. Rolled
+alongside `--reasoning-parser=qwen3` in one restart, because both need the same
+20 minutes.
+
+Honest about what that proves: the rollout that followed reached `Ready` in
+**~450 s with `restartCount: 0`**, but from page cache — a warm start, which
+would have fit inside the old 600 s too. The budget is verified present on the
+live pod; that a *cold* start now survives is arithmetic (≈10 min load + the
+90-step warmup) rather than observation. The next node drain will be the real
+test, and the event to look for is its absence.
 
 ## 5. All six models serve
 
@@ -169,12 +180,32 @@ against 60 tok/s from the 8B's **two**. It is also newer and stronger per
 parameter. Nobody needs to act on this today, but if a card is ever short, the
 `granite-31-8b-maas` pair is the thing to question — not the 14B.
 
-**The thinking model returns its reasoning in `content`, not
-`reasoning_content`.** No `--reasoning-parser` is set, so a client that expects
-a separate reasoning field will find the chain of thought mixed into the answer.
-`vllm` here lists `qwen3` among its registered parsers, so
-`--reasoning-parser=qwen3` would split them. Left as-is deliberately: it needs a
-~20 min restart, and nothing routes to the REASONING branch yet.
+**The thinking model now separates its reasoning, but under a name clients do
+not expect.** It first shipped with no parser, so the chain of thought arrived
+glued to the front of `content`. `--reasoning-parser=qwen3` was added on
+2026-12-17 and does split it — verified, not assumed:
+
+```
+usage.completion_tokens = 932, finish_reason = stop
+message.reasoning = 2031 chars, starts "Okay, let's see. I need to figure out…"
+message.content   = "391"          (correct: 17 × 23)
+```
+
+Two traps, both of which surface as "the model is broken":
+
+1. **The field is `reasoning`, not `reasoning_content`.** vLLM 0.24 uses the
+   newer name. Most OpenAI-compatible clients and SDKs know only
+   `reasoning_content`; they ignore unknown fields silently, so the thinking is
+   simply invisible to them. Reading it means reading the raw JSON.
+2. **`message.content` is `null` when reasoning spends the whole budget.** A
+   2000-token question capped at 800 tokens returned
+   `finish_reason: length`, `completion_tokens: 800`, `content: null`. Not
+   empty — `null`. Anything under ~1500 `max_tokens` on a real problem will do
+   this, and a client that concatenates `content` will either blank or crash.
+
+Reasoning tokens are counted in `usage.completion_tokens`, so MaaS metering
+bills the thinking. That is correct but worth knowing: a four-character answer
+cost 932 tokens.
 
 ## 8. Card accounting
 
