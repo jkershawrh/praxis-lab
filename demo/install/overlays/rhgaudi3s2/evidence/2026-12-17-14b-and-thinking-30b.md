@@ -209,6 +209,8 @@ cost 932 tokens.
 
 ## 8. Card accounting
 
+State at the time of the measurements above:
+
 ```
 7 of 8 Gaudi cards held, 1 free
   granite-31-8b-maas       2
@@ -221,6 +223,32 @@ cost 932 tokens.
 
 The coder's rollout briefly overlapped two pods and filled all 8 cards; it
 settled to one pod. The Gemma-4 26B card from earlier the same day was released.
+
+**Later the same day, after the measurements: 5 of 8 held, 3 free.**
+
+```
+  granite-31-8b-maas       2
+  qwen3-14b-maas           1
+  qwen3-coder-30b-a3b-maas 1
+  qwen3-30b-thinking-maas  1
+```
+
+The two unregistered card holders above — `granite-31-8b-accel` and
+`llama-31-8b-accel` — were deleted along with `qwen25-3b-cpu` and
+`granite-31-8b-cpu`. Nothing referenced any of the four: no `MaaSModelRef`, no
+`HTTPRoute`, and the live `praxis-single` selector map named only MaaS models
+(`SIMPLE=publishers/ai-models/models/qwen25-3b-maas`,
+`else=publishers/ai-models/models/granite-31-8b-maas`), so the SIMPLE branch was
+never at risk. The CPU pair carried 8.1 CPU and 24–44 GiB of memory *requests*
+each on a node that was 98% requested, and ~52 GiB of resident memory between
+them. Manifests: `~/rhgaudi-gaudi-captures/leftovers-2026-12-17/`. No PVC was
+touched, so any of them can be rebuilt.
+
+Card arithmetic for a *later* capacity decision, from the 14B's own engine log
+(§3): it reserves 81.95 GiB of KV, 536,960 tokens, while `--max-num-seqs=16`
+× 16384 = 262,144 tokens is all it can ever hold. 536,960 / 16384 = 32.7, so
+`--max-num-seqs=32` uses the pool the card already paid for — a second card on
+the 14B would add KV it has no way to address.
 
 ## 9. Object inventory
 
@@ -235,3 +263,18 @@ afterwards:
   `maas-trlp-qwen3-30b-thinking-maas`
 - `qwen3-coder-30b-a3b-maas`: `--max-num-seqs` 2 → 8, verified on the live pod
   args as `--max-num-seqs=8`
+
+Removed the same day, none of it declared in the repo, all captured first in
+`~/rhgaudi-gaudi-captures/leftovers-2026-12-17/`:
+
+- `InferenceService`: `llama-31-8b-accel`, `granite-31-8b-accel`,
+  `qwen25-3b-cpu`, `granite-31-8b-cpu`
+- `Job/qwen3-30b-thinking-download` — `Complete`, weights already on the claim
+- `HorizontalPodAutoscaler/qwen3-14b-predictor` — `minReplicas: 1 maxReplicas: 1`
+  still pointing at the retired 14B Deployment at 0 replicas. CurrentReplicas was
+  `None` and `ScalingActive` was `False (ScalingDisabled)` only because the
+  target was already gone; if anything had scaled that Deployment back up, a
+  card would have been taken by a model nothing routes to.
+
+Left in place deliberately: the old `InferenceService/qwen3-14b` at 0 replicas,
+which is the rollback path for `qwen3-14b-maas` and holds no card.

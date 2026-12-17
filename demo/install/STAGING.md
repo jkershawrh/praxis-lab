@@ -255,9 +255,21 @@ reach a person.
 
 ## Rollout policy (no-surge)
 
-A CPU model replica requests 8 cores and the node has ~3.3 free (~1.85 before the
-accelerator pair went in), so a new pod cannot schedule until the old one
-terminates. Expected: **2–5 minutes of downtime**, model reload. Therefore:
+A CPU model replica requests 8 cores. When this section was written the node had
+~3.3 free (~1.85 before the accelerator pair went in), so a new pod could not
+schedule until the old one terminated: **2–5 minutes of downtime**, model reload.
+
+**As of the end of 2026-12-17 that is no longer true.** Deleting the four
+dead-weight `InferenceService`s gave back ~32 CPU requests and ~52 GiB of
+resident memory; the node now requests ~237 of 287.5 allocatable cores, leaving
+~50 free. A CPU replica can now surge into that headroom, so a template change
+should schedule the new pod before the old one goes and the downtime is
+avoidable — *verify it does* rather than assuming, and keep the dance below for
+the accelerator models, where the spare card is the only thing that makes surge
+possible at all.
+
+Therefore, for accelerator models and for any CPU change that does not schedule
+immediately:
 
 - Model-template changes happen in an announced window, never during a demo.
 - `../load/cpu-tune.sh` encodes the dance (apply, watch for `Pending`, delete the
@@ -315,41 +327,59 @@ its duration, and a 429 still means something specific:
 
 | Component | Requests | Limits | Notes |
 |---|---|---|---|
-| `qwen25-3b-maas` (CPU) | 8 CPU, 24Gi | 48 CPU, 32Gi | The 8-core request is what blocks a second replica |
+| `qwen25-3b-maas` (CPU) | 8 CPU, 24Gi | 48 CPU, 32Gi | The 8-core request used to be what blocked a second replica; as of the cleanup below there are ~50 cores free, so it fits |
 | `granite-31-8b-cpu-maas` (CPU) | 8 CPU, 44Gi | 32 CPU, 52Gi | Added 2026-12-17. Requests the same 8 cores as the 3B, so it is a like-for-like swap for the SIMPLE branch, not new load |
-| `granite-31-8b-maas` | 1 CPU, 32Gi, 1 accelerator (overlay; base declares 4 CPU) | 16 CPU, 64Gi, 1 accelerator | 8 cards allocatable on this node, **1 free** as of the end of 2026-12-17 (see below); the pair holds 2, and `granite-31-8b-accel-predictor` holds a third. A second replica only fits because the CPU *request* drops to 1 on a 98%-requested node |
-| `qwen3-coder-30b-a3b-maas` | 4 CPU, 64Gi, 1 accelerator | 32 CPU, 128Gi, 1 accelerator | Added 2026-12-17, holds the sixth card. 61 GB of weights on a 120Gi claim in `ai-models`; `--max-model-len=16384 --max-num-seqs=8` (raised from 2 the same day, see below) |
+| `granite-31-8b-maas` | 1 CPU, 32Gi, 1 accelerator (overlay; base declares 4 CPU) | 16 CPU, 64Gi, 1 accelerator | 8 cards allocatable on this node, **3 free** as of the end of 2026-12-17 (see below); this pair holds 2. A second replica of *this* model was only schedulable because the overlay's CPU *request* drops to 1; the node is no longer 98% requested, so that is no longer the binding constraint |
+| `qwen3-coder-30b-a3b-maas` | 4 CPU, 64Gi, 1 accelerator | 32 CPU, 128Gi, 1 accelerator | Added 2026-12-17, took the sixth card that day. 61 GB of weights on a 120Gi claim in `ai-models`; `--max-model-len=16384 --max-num-seqs=8` (raised from 2 the same day, see below) |
 | `qwen3-14b-maas` | 2 CPU, 32Gi, 1 accelerator | 16 CPU, 64Gi, 1 accelerator | Added 2026-12-17 at **no net cost**: it replaces the unregistered `qwen3-14b` InferenceService on the same claim, so one card in and one card out |
-| `qwen3-30b-thinking-maas` | 4 CPU, 64Gi, 1 accelerator | 32 CPU, 128Gi, 1 accelerator | Added 2026-12-17, holds the seventh card. Same 30B MoE shape as the coder but 57 GB of *different* weights and `--max-model-len=32768 --max-num-seqs=4`. **The only model here above 16k context** |
+| `qwen3-30b-thinking-maas` | 4 CPU, 64Gi, 1 accelerator | 32 CPU, 128Gi, 1 accelerator | Added 2026-12-17, held the seventh card (now the fifth in use, after the cleanup below). Same 30B MoE shape as the coder but 57 GB of *different* weights and `--max-model-len=32768 --max-num-seqs=4`. **The only model here above 16k context** |
 | `praxis-single` | 100m, 128Mi | 2 CPU, 512Mi | Measured ~10 millicores at 128 concurrent |
 | `classify-shim` | 50m, 128Mi | 500m, 256Mi | ~130–200 rps capacity, ~10–14× the tuned CPU pool |
 
 A node that cannot spare 8 CPU requests, or a second accelerator card, cannot
 hold a second replica of the corresponding model. That is a placement fact, not
-a tuning problem. This node is now at 98% of allocatable CPU *requests* while
-using ~30% of its cores, which is why the second accelerator replica is cheap in
-practice and fragile on paper: it holds only because nothing else large lands on
-the node.
+a tuning problem. This node was at 98% of allocatable CPU *requests* while using
+~30% of its cores when the accelerator replicas went in, which is why the second
+replica was cheap in practice and fragile on paper: it held only because nothing
+else large landed on the node. The cleanup below drops that to ~237 of 287.5
+cores requested (~50 free), so the fragility is now historical rather than
+current — but requests still, not usage, is what decides placement.
 
 **Accelerator release, 2026-12-17.** Three cards were freed and are available
 now: the two bare pods `kv-ladder-bench/gpu-llama` and `gpu-offload` were deleted
 (no ownerReference, so nothing recreates them; their specs were captured first),
-and `rhxintel-loan/tca-qwen3-coder-candidate` was scaled 1 → 0. The remaining
-holders are granite ×3, and one each for `llama-31-8b-accel-predictor` and
-`qwen3-14b-predictor`. `kv-ladder-bench/kv-ladder-router-kserve` is `Ready:
-False` and holds **no** card — its two replicas are `Pending` on a node-affinity
-mismatch, which is unrelated to accelerator capacity and should not be cited as
-evidence of starvation.
+and `rhxintel-loan/tca-qwen3-coder-candidate` was scaled 1 → 0.
+
+`kv-ladder-bench/kv-ladder-router-kserve` is `Ready: False` and holds **no**
+card — its two replicas are `Pending` on a node-affinity mismatch, which is
+unrelated to accelerator capacity and should not be cited as evidence of
+starvation.
 
 **Four additions later the same day** changed the Gaudi picture three times
-over. `granite-31-8b-cpu-maas` runs on CPU and took no card at all.
-`qwen3-coder-30b-a3b-maas` took the sixth. `qwen3-30b-thinking-maas` took the
-seventh. `qwen3-14b-maas` took one and gave one back, because it replaces the
-unregistered `qwen3-14b` InferenceService that had been holding a card for a
-model nobody could reach — that object is now scaled to 0, not deleted, so
-rollback is one `scale` command.
+over, taking it from 3 free back to 1 free. `granite-31-8b-cpu-maas` runs on CPU
+and took no card at all. `qwen3-coder-30b-a3b-maas` took the sixth.
+`qwen3-30b-thinking-maas` took the seventh. `qwen3-14b-maas` took one and gave
+one back, because it replaces the unregistered `qwen3-14b` InferenceService that
+had been holding a card for a model nobody could reach — that object is now
+scaled to 0, not deleted, so rollback is one `scale` command.
 
-**7 of 8 held, 1 free** as of the end of 2026-12-17. A Gemma-4 26B attempt took
+**Dead-weight cleanup, later the same day.** Four `InferenceService`s that no
+`MaaSModelRef`, no HTTPRoute and no selector map referenced were deleted, along
+with the completed weights-download Job and a stale HPA on the retired 14B
+deployment: `llama-31-8b-accel` and `granite-31-8b-accel` (a card each),
+`qwen25-3b-cpu` and `granite-31-8b-cpu` (no cards, but 8.1 CPU and 24–44 GiB of
+memory *requests* each, and ~52 GiB of resident memory between them). Manifests
+are in `~/rhgaudi-gaudi-captures/leftovers-2026-12-17/`; no PVC was touched.
+
+That took the node from **7 of 8 cards held to 5 of 8, 3 free**, and gave back
+~32 CPU requests. The remaining card holders are the four Gaudi models only:
+granite ×2, 14B, thinking, coder. (`qwen3-14b-predictor` is still present at 0
+replicas as the rollback path and holds nothing.)
+
+**5 of 8 held, 3 free** at the end of 2026-12-17. Two free cards is the
+comfortable floor: a Gaudi rollout needs one spare to bring the new pod up before
+the old one drains, so 3 free means one card of genuine headroom rather than a
+permanent surge slot at zero margin. A Gemma-4 26B attempt took
 a card briefly and was withdrawn; it cannot run on this accelerator at all, see
 `overlays/rhgaudi3s2/evidence/2026-12-17-gemma-26b-unsupported.md`.
 
@@ -510,14 +540,12 @@ if the group wants the tiers to mean something:
 That is a suggestion, not a commit: the current map is unchanged and points
 SIMPLE at the 3B and everything else at the 8B.
 
-**2. Promote a model that is already running but invisible to MaaS.** Four
-`InferenceService`s in `ai-models` are `Ready` with no `MaasModelRef`:
-`qwen25-3b-cpu`, `granite-31-8b-cpu`, `granite-31-8b-accel`,
-`llama-31-8b-accel`. (`qwen3-14b` was the fifth and is now registered as
-`qwen3-14b-maas`; the old object is still there at 0 replicas.)
-`llama-31-8b-accel` already holds an accelerator card, so promoting it costs
-**no new capacity** — though it duplicates `granite-31-8b-maas` closely enough
-that the value is questionable. It takes:
+**2. Promote a model that is already running but invisible to MaaS.** There is
+now nothing to promote: the five candidates this section used to list were all
+either registered (`qwen3-14b` → `qwen3-14b-maas`) or deleted as dead weight on
+2026-12-17 (`qwen25-3b-cpu`, `granite-31-8b-cpu`, `granite-31-8b-accel`,
+`llama-31-8b-accel`). The remaining `qwen3-14b` object sits at 0 replicas and is
+kept only as the rollback path. Promotion still takes:
 
 - a `MaasModelRef` in `ai-models` referencing the workload;
 - adding that model to `maassubscription/maas-unlimited` **and** `maas-metered`
@@ -528,9 +556,10 @@ that the value is questionable. It takes:
 Note what a plain `InferenceService` cannot do: `MaasModelRef.modelRef.kind` is
 an enum of exactly `LLMInferenceService | ExternalModel`, so an existing
 `InferenceService` is not registrable in place. Serving the same model through
-MaaS means a second object of kind `LLMInferenceService` — which is why the CPU
-8B is `granite-31-8b-cpu-maas` and not a pointer at the Ready
-`granite-31-8b-cpu`.
+MaaS means a second object of kind `LLMInferenceService` — that is why the CPU 8B
+was built as `granite-31-8b-cpu-maas` alongside the then-Ready
+`granite-31-8b-cpu` rather than pointing at it. (Both are gone now: registered
+model survives, unregistered duplicate was deleted on 2026-12-17.)
 
 When the old object holds an accelerator card, that second object is free if you
 **scale the old one to 0 rather than deleting it**. That is what
@@ -545,9 +574,9 @@ Expect a new `maas-trlp-<model>` TokenRateLimitPolicy; check that it exists. The
 Gateway-level `gateway-default-deny` TRLP has no limits at all, so a model with
 no allow rule is refused rather than silently served.
 
-**3. Add a genuinely new model.** Needs a card (**1 free** as of the end of
+**3. Add a genuinely new model.** Needs a card (**3 free** as of the end of
 2026-12-17) plus whatever the workload itself wants, and then both steps from
-(2).
+(2). Before spending one, read the next section on what a card actually buys.
 
 Before spending a card on any candidate, check three things. The image is not
 the constraint it looks like: `vllm 0.24.0+rhaiv.2` with `transformers 5.9.0`
@@ -572,6 +601,20 @@ backend raises at engine start, unfixable by arguments (full record:
 `overlays/rhgaudi3s2/evidence/2026-12-17-gemma-26b-unsupported.md`). Qwen3-Coder's
 `head_dim` is 128, which is why it works.
 
+**What a card actually buys, before you spend one.** A card bought measured
+sustained throughput of 59–62 tok/s (dense 14B), 42–45 (30B MoE coder), 28 (30B
+MoE thinking) and 60 for the granite 8B pair at 30 tok/s per replica. But the
+cheapest capacity is usually *already paid for*: the 14B reserves 81.95 GiB of KV
+(536,960 tokens) while `--max-num-seqs=16` can only hold 16 × 16384 = 262,144
+tokens, so it is concurrency-capped, not memory-capped. Two sequences per card
+sit idle in a pool the card already funded. Raising `--max-num-seqs` to match the
+pool costs a restart; a second card on the same model costs a card and cannot be
+addressed without also raising that cap. Check the engine log's `GPU KV cache
+size` against `max_num_seqs × max_model_len` before concluding a model needs more
+silicon. (A second *replica* is the other option, but `replicas: 2` over one
+`ReadWriteOnce` claim is unproven here — the granite pair shares an OCI modelcar,
+not a PVC.)
+
 Two constraints that outlive any swap: each MaaS model gets its own HTTPRoute
 with fixed paths (`/ai-models/<model>/v1/chat/completions`, or
 `X-Gateway-Model-Name: publishers/ai-models/models/<model>` with `/v1/…`), so a
@@ -588,10 +631,11 @@ at the claim **root**, not one directory down.
 
 ## Deferred until after staging
 
-HA and PDBs, autoscaling (the HPAs visible in `ai-models` belong to leftover
-predictor deployments and scale on CPU, which is not an inference signal),
-per-tenant identity and cost attribution, streaming, `--max-num-seqs` tuning, and
-anything above 128 concurrent.
+HA and PDBs, autoscaling (`ai-models` holds no HPA at all since the stale 14B one
+was deleted on 2026-12-17; the HPAs elsewhere scale on CPU, which is not an
+inference signal), per-tenant identity and cost attribution, streaming, and
+anything above 128 concurrent. `--max-num-seqs` tuning is no longer deferred —
+16 → 32 on the 14B is proposed and waiting on a restart window.
 
 ## Verification
 
