@@ -3,9 +3,9 @@
 Run 2026-12-11 on `rhgaudi3s2`, against the live demo chain. Every number here
 was measured; inferences are labelled as such. Later runs are dated in place: the
 idle 500s at the gateway and a 16-wide control burst per branch (2026-12-14), the
-one-vs-two-replica accelerator comparison (2026-12-16), and a seven-level
-**sustained** step ramp through the full Praxis path (2026-12-17, section
-"Step ramp"). This is a **lab measurement on a
+one-vs-two-replica accelerator comparison (2026-12-16), a seven-level **sustained**
+step ramp and a 23-minute **soak** through the full Praxis path (2026-12-17,
+sections "Step ramp" and "Soak"). This is a **lab measurement on a
 shared node**, not a benchmark, and not a capacity plan.
 
 Read `README.md` for what the chain is. This file answers three questions:
@@ -216,6 +216,71 @@ behind it either.
 
 Record of the run: the per-level `results.tsv` files are in `$TMPDIR/fixed-load/`
 and are not committed; the tables above are transcribed from them.
+
+## Soak, 2026-12-17: 23 minutes, and a four-minute stall in front of a healthy model
+
+The step ramp above answers "how much". This answers "for how long", and the
+answer is the more interesting one. Five identical cycles of four one-minute
+segments (CPU @2; accelerator @2, @8, @16), full Praxis path, `max_tokens=32`,
+through the client pod. Full record and per-layer evidence:
+`install/overlays/rhgaudi3s2/evidence/2026-12-17-soak.md`.
+
+**Drift, cycle 1 vs cycle 5:** accelerator −2.2% to −6.6% rps with p50 flat; CPU
+@2 **−14.1%** rps (1.99 → 1.71) and p50 +13% (0.92 → 1.04 s), near-monotone
+across the five cycles. The busy branch holds its rate; the quiet one drifts.
+With 102–119 requests per CPU cycle and no control, drift and a noisy shared node
+are **not separable here** — one run, no repeat.
+
+**Availability:** in cycle 4 the accelerator branch delivered almost nothing for
+four minutes (05:46:20 → 05:50:22): 70 requests, of which `000:6` timed out,
+`502:4` and `500:4`, the segments running to the harness's 180 s cap instead of
+60 s. The CPU segment minutes earlier was clean, and recovery was immediate: the
+next segment ran at 20.59 rps and cycle 5 was entirely normal.
+
+**And the model was answering the whole time.** That is decided from the two
+logs side by side, not inferred: Envoy records the upstream source port of every
+exchange and vLLM records the same address, and the four connections the gateway
+held carried **seven `200 OK` completions** from the model between 05:46:15.991
+and 05:46:20.554 — the last a quarter-second before the model went quiet at
+05:46:20.810. No `UC`/`UF`/`UT` upstream flag appears anywhere in the collected
+access log. So the stall is on the far side of the gateway, between it and
+Praxis, or inside Praxis; 817–835 bytes were written toward Praxis on each held
+exchange, so the bodies left the gateway and the hop that dropped them cannot be
+named from these logs.
+
+What was moving instead was the gateway itself. It runs under an HPA (`min 1`,
+`max 10`, 80% CPU) and it churned across exactly this window: a replica at
+`10.128.0.71` had been failing its readiness probe since 05:41:06
+(`read timeout`) and **never served a single model request in the run**; the
+replica at `10.128.0.63`, carrying 56% of the accelerator traffic, last served at
+05:46:20.810; both were deleted at 05:50:01 and 05:50:16, and **traffic resumed
+6 s later**. The HPA then scaled 1 → 3 at 05:53 and back to 1 by 06:03. Nothing
+restarted, the node reported no pressure, `limited_calls` never moved.
+
+What it does **not** establish: which side of the gateway↔Praxis leg stalled
+(the byte counts fit either), or which of two mechanisms — a hung replica holding
+pooled connections, or endpoint removal racing connected clients — produced the
+hard failures. Five of the 16 `500`s and all 4 `502`s fall outside the one
+replica log that was collected, so those 9 have no hop attached. Nor a frequency
+(one occurrence in one run), nor that it is accelerator-specific rather than
+load-correlated: the CPU branch carried ~5% of the traffic and was never
+exercised *during* the gap. It also does not join up with the idle-`500` family
+recorded in "Traps" — whether they share a cause is unknown.
+
+**An earlier note in this file drew the opposite conclusion** — that the requests
+never reached the model, argued from vLLM's `Running: N reqs` engine stats going
+silent. That was wrong: the engine prints those only while busy, so an engine
+that answered in under a second and went idle looks identical to one that
+received nothing.
+
+**Error rate over the run:** 10,305 `200` of 10,331 requests (99.75%); 16 `500`
+(0.15%, all accelerator, 4 inside the gap); outside the gap, 0.12%.
+
+**Cost:** limitador's counters moved +1,469,351 on `granite` and +31,230 on
+`qwen` — **~1.50M tokens**, which reproduces the ~151 and ~56 per-request figures
+from the step ramp on an independent run. That is **1.5% of one hour** at the
+100M ceiling. Under the old 1M ceiling the soak would have 429'd in cycle 2, and
+this gap would not have been visible.
 
 ## The CPU branch: the wall was thread pinning, then the quota
 

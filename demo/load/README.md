@@ -80,7 +80,21 @@ the accelerator. Omitting it sends the SIMPLE question, i.e. the CPU branch.
 ```
 
 `fixed-load.sh` takes the same argument seventh; it defaults to the SIMPLE
-question so older invocations keep working.
+question so older invocations keep working. The prompt travels to the pod as a
+file rather than as a shell argument, so punctuation is safe — an apostrophe used
+to break the quoting. It does end up inside a JSON string, so a double quote in
+it is still not safe.
+
+**`LABEL` is not a key, and reusing one no longer costs you a result.** The
+per-request samples land in `$TMPDIR/fixed-load/res-LABEL.tsv`; if that file
+already exists the run writes `res-LABEL.2.tsv` instead and prints the path it
+used, so a driver that reuses a label — a soak running the CPU and accelerator
+segments under one name per cycle, say — cannot overwrite the earlier segment.
+Each result also gets a `.meta` sidecar (`label`, `model`, `url`, `concurrency`,
+`duration`, `max_tokens`, `prompt`, `elapsed`, `requests`, `started`), because a
+label like `s1-c2` records a concurrency and not a branch: two different branches
+produced same-named files once, and the console log was the only thing that told
+them apart.
 
 The client pod is not part of the install bundle — it exists only for a run:
 

@@ -3,7 +3,9 @@
 #
 #   KUBECONFIG=... fixed-run.sh LABEL CONCURRENCY DURATION MAX_TOKENS [URL] [MODEL] [PROMPT]
 #
-#   LABEL        name for the run; results land in $TMPDIR/fixed-load/res-LABEL.tsv
+#   LABEL        name for the run; results land in $TMPDIR/fixed-load/res-LABEL.tsv.
+#                An existing file is never overwritten: a second run with the same
+#                LABEL lands in res-LABEL.2.tsv and so on, and the path is printed.
 #   CONCURRENCY  closed-loop workers (each one request at a time)
 #   DURATION     seconds of load
 #   MAX_TOKENS   completion cap per request
@@ -36,23 +38,53 @@ T=${TMPDIR:-/tmp}/fixed-load
 DIR=/tmp/load-$LABEL
 
 mkdir -p "$T"
+# Never clobber a previous result. LABEL is caller-supplied and nothing stops a
+# driver from reusing one -- a soak that ran the CPU and accelerator segments in
+# the same cycle under a single label did exactly that, and the second segment
+# replaced the first segment's per-request samples. The aggregate still printed to
+# the console, so the loss was invisible until someone wanted the distribution.
+# Versioning the filename makes the mistake harmless; the meta sidecar below makes
+# the file self-identifying, so a bare label cannot be mistaken for a branch.
+OUT="$T/res-$LABEL.tsv"
+n=1
+while [ -e "$OUT" ]; do
+  n=$((n + 1)); OUT="$T/res-$LABEL.$n.tsv"
+done
 # Copy the probe into the pod once, then run it there so both timestamps come
 # from the same clock as the requests (an `oc exec` round trip is ~0.2 s, which
 # is 1% of a 20 s run but noise on a short one).
 $OC -n "$NS" exec -i "$POD" -- /bin/bash -c 'cat > /tmp/fixed-load.sh' \
   < "$(dirname "$0")/fixed-load.sh"
 
+# The prompt travels as a file rather than as an argument: it is prose typed by
+# a person, and interpolating it into a command string breaks the moment it
+# contains the quoting character. (An apostrophe in a demo prompt did exactly
+# that.) Everything else here is a number, a URL or a model name.
+printf '%s' "$PROMPT" > "$T/prompt-$LABEL.txt"
+$OC -n "$NS" exec -i "$POD" -- /bin/bash -c 'cat > /tmp/fixed-prompt' \
+  < "$T/prompt-$LABEL.txt"
+
 $OC -n "$NS" exec "$POD" -- /bin/bash -c \
   "rm -rf $DIR; date +%s.%N > /tmp/t0 &&
-   /bin/bash /tmp/fixed-load.sh '$URL' '$MODEL' $CONC $DUR $MT $DIR '$PROMPT' &&
+   /bin/bash /tmp/fixed-load.sh '$URL' '$MODEL' $CONC $DUR $MT $DIR \"\$(/bin/cat /tmp/fixed-prompt)\" &&
    date +%s.%N > /tmp/t1"
 
 START=$($OC -n "$NS" exec "$POD" -- /bin/cat /tmp/t0 | tr -d '\r')
 ENDT=$($OC -n "$NS" exec "$POD" -- /bin/cat /tmp/t1 | tr -d '\r')
 ELAPSED=$(python3 -c "print($ENDT - $START)")
-$OC -n "$NS" exec "$POD" -- /bin/cat "$DIR/results.tsv" > "$T/res-$LABEL.tsv"
+$OC -n "$NS" exec "$POD" -- /bin/cat "$DIR/results.tsv" > "$OUT"
 
-python3 - "$T/res-$LABEL.tsv" "$ELAPSED" "$CONC" "$LABEL" <<'PY'
+# The sidecar answers "what was this a measurement of?" from the file alone.
+# Without it a label like s1-c2 records a concurrency but not a branch, which is
+# how two different segments came to look like one run.
+REQ=$(wc -l < "$OUT" | tr -d ' ')
+printf 'label=%s\nmodel=%s\nurl=%s\nconcurrency=%s\nduration=%s\nmax_tokens=%s\nprompt=%s\nelapsed=%s\nrequests=%s\nstarted=%s\n' \
+  "$LABEL" "$MODEL" "$URL" "$CONC" "$DUR" "$MT" "${PROMPT:-<default SIMPLE question>}" \
+  "$ELAPSED" "$REQ" "$START" > "${OUT%.tsv}.meta"
+
+printf 'results: %s\n' "$OUT"
+
+python3 - "$OUT" "$ELAPSED" "$CONC" "$LABEL" <<'PY'
 import statistics, sys
 path, elapsed, conc, label = sys.argv[1], float(sys.argv[2]), sys.argv[3], sys.argv[4]
 rows, codes = [], {}
