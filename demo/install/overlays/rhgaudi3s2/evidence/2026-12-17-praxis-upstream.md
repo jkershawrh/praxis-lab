@@ -123,10 +123,15 @@ and clusters `small`/`large`, and is **not in this repository**. The live
 Deployment mounts `praxis-demo-config` (listener `demo-gateway`, clusters
 `maas-cpu`/`maas-accel`), which matches the binary's own `-T` dump. The first
 table row was originally written against the orphan. The conclusion is
-unchanged -- neither config had a timeout -- but the citation was wrong, and the
-orphan should be deleted so the next reader is not misled the same way. Probe
+unchanged -- neither config had a timeout -- but the citation was wrong. Probe
 configs built from the orphan are still schema-valid (the field names come from
 the binary, not the file), so the recovered schema stands.
+
+**The orphan was deleted 2026-12-17 06:51Z**, after checking that no workload or
+pod anywhere in the cluster referenced it (none did; it had no owner
+references). `praxis-single` stayed 1/1 with zero restarts and served `200`
+afterwards, so nothing depended on it. Removing it is what stops the next reader
+from auditing the wrong file.
 
 A 30 s or 60 s upstream response timeout would have turned a four-minute
 whole-path stall into four `504`s in under a minute. There is none, so it did
