@@ -87,6 +87,35 @@ filter_chains:
       # Both clusters are the same Service: the model is named in the request,
       # not in the endpoint. They differ so the router has something to select,
       # exactly as the spike does with two predictor Services.
+      #
+      # The three timeouts and the retry below are here because of the
+      # 2026-12-17 soak, and each one is load-bearing:
+      #
+      #   read_timeout_ms   Without it the client has no bound at all. In the
+      #                     soak the gateway held four pooled connections and
+      #                     sent nothing for 371-373 s; Praxis read 0 bytes and
+      #                     never gave up, because nothing in this config told it
+      #                     to. The holds ended only when the pod they were
+      #                     pinned to was deleted. 60 s is 30-60x the worst
+      #                     honest latency measured at these concurrencies
+      #                     (p50 0.5-1.0 s, max 0.73 s at conc 16), so it cannot
+      #                     fire on a slow-but-working upstream.
+      #   total_connection_timeout_ms
+      #                     A hard ceiling per request, so no combination of
+      #                     retries and per-read timeouts can add up to an
+      #                     unbounded wait. 90 s = one 60 s read timeout plus a
+      #                     retry that is allowed to connect and begin.
+      #   connection_timeout_ms
+      #                     Explicit rather than inherited, so "how long may a
+      #                     connect take" is answerable from this file.
+      #
+      # Retry is deliberately narrow: `connect_failure` and `reset` only. NOT
+      # `status5xx` -- the idle-`500` family is under investigation and retrying
+      # it here would hide the symptom instead of recording it. NOT a read
+      # timeout either, because after 60 s a `504` is the honest answer. The
+      # cost of `reset` being retriable is that a reset which arrives *after*
+      # the model answered bills the completion twice; that is accepted, and it
+      # is bounded to one retry per request.
       - filter: load_balancer
         clusters:
           - name: maas-cpu
@@ -94,11 +123,25 @@ filter_chains:
               - "maas-default-gateway-data-science-gateway-class.openshift-ingress.svc:443"
             tls:
               sni: "maas-default-gateway-data-science-gateway-class.openshift-ingress.svc"
+            connection_timeout_ms: 5000
+            read_timeout_ms: 60000
+            total_connection_timeout_ms: 90000
+            retry_policy:
+              max_retries: 1
+              retriable_conditions: ["connect_failure", "reset"]
+              allow_non_idempotent: true
           - name: maas-accel
             endpoints:
               - "maas-default-gateway-data-science-gateway-class.openshift-ingress.svc:443"
             tls:
               sni: "maas-default-gateway-data-science-gateway-class.openshift-ingress.svc"
+            connection_timeout_ms: 5000
+            read_timeout_ms: 60000
+            total_connection_timeout_ms: 90000
+            retry_policy:
+              max_retries: 1
+              retriable_conditions: ["connect_failure", "reset"]
+              allow_non_idempotent: true
 
   # 3. Replace whatever the caller sent with the MaaS key. The client holding no
   #    upstream credential is the reason this demo can be shown at all.

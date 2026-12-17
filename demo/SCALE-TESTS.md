@@ -262,12 +262,24 @@ restarted, the node reported no pressure, `limited_calls` never moved.
 **The 242 seconds were not a timeout.** They are how long it took `.63` to be
 deleted. Each hold ended on an external event, to within a second: two on the
 client's `curl -m 180`, four on `.63`'s deletion (all four failing within 1.3 ms
-of each other, 5.8 s after the delete, 0.1 s before recovery). Praxis sets
-**no upstream read timeout in any of its four configs** and `retry: false`, so a
-dead-but-open connection is permanent — `.71`'s earlier deletion released nothing,
-and `.133` was healthy and available throughout without the pinned clients ever
-using it. A 30–60 s upstream timeout would have turned a four-minute whole-path
-stall into fast `504`s.
+of each other, 5.8 s after the delete, 0.1 s before recovery). At the time of the
+run Praxis set **no upstream read timeout in any of its four configs** and
+`retry: false`, so a dead-but-open connection was permanent — `.71`'s earlier
+deletion released nothing, and `.133` was healthy and available throughout
+without the pinned clients ever using it. A 30–60 s upstream timeout would have
+turned a four-minute whole-path stall into fast `504`s.
+
+**Mitigation is in place and verified (2026-12-17).** The same day, after
+proving the gap against a black-holed upstream (no timeout: held forever;
+`read_timeout_ms: 3000`: `504` in 3 s), both clusters in
+`demo/install/base/config/single.yaml` gained `connection_timeout_ms: 5000`,
+`read_timeout_ms: 60000`, `total_connection_timeout_ms: 90000` and a single
+retry on `connect_failure`/`reset`. Rolled out to `praxis-single` and checked
+live: non-streaming `200` on both branches, 12/12 interleaved streaming requests
+clean. `status5xx` is deliberately not retried, so the idle-`500` family below is
+still recorded rather than hidden. `min: 2` + a PDB remain open on purpose — they
+protect capacity, not a client pinned to a dead endpoint. Detail:
+`install/overlays/rhgaudi3s2/evidence/2026-12-17-praxis-upstream.md`.
 
 What it does **not** establish: **why a replica that had served normally until
 05:46:20.810 stopped answering while its TCP stayed up.** That is the surviving
