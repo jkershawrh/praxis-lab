@@ -374,6 +374,47 @@ request** and its image has no shell, so empty logs and a failed `exec` are
 normal; the idle-`500` (bare `Internal Server Error.`, 23 bytes, first request
 after a gap) is retry-once, not their code.
 
+### Changing models
+
+MaaS currently registers **two** models, and both subscriptions cover exactly
+those two: `ai-models/qwen25-3b-maas` and `ai-models/granite-31-8b-maas`. That
+makes a model change one of three jobs, in ascending cost.
+
+**1. Re-point the classifier — cheapest, and still only the two models.** Patch
+the map on `qs-factory/praxis-single` and roll it out (~30 s):
+
+```
+PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=publishers/ai-models/models/qwen25-3b-maas,else=publishers/ai-models/models/granite-31-8b-maas
+PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL=publishers/ai-models/models/granite-31-8b-maas
+```
+
+Names use the publisher-path form — the same string `x-gateway-model-name`
+returns, and the form the gateway routes match.
+
+**2. Promote a model that is already running but invisible to MaaS.** Five
+`InferenceService`s in `ai-models` are `Ready` with no `MaasModelRef`:
+`qwen25-3b-cpu`, `granite-31-8b-cpu`, `granite-31-8b-accel`,
+`llama-31-8b-accel`, `qwen3-14b`. `llama-31-8b-accel` and `qwen3-14b` already
+hold accelerator cards, so promoting either costs **no new capacity**. It takes:
+
+- a `MaasModelRef` in `ai-models` referencing the workload;
+- adding that model to `maassubscription/maas-unlimited` `.spec.modelRefs` —
+  a model outside the subscription is not served;
+- then the selector map may name it.
+
+Expect a new `maas-trlp-<model>` TokenRateLimitPolicy; check that it exists. The
+Gateway-level `gateway-default-deny` TRLP has no limits at all, so a model with
+no allow rule is refused rather than silently served.
+
+**3. Add a genuinely new model.** Needs a card (3 free as of 2026-12-17) plus
+whatever the workload itself wants, and then both steps from (2).
+
+Two constraints that outlive any swap: each MaaS model gets its own HTTPRoute
+with fixed paths (`/ai-models/<model>/v1/chat/completions`, or
+`X-Gateway-Model-Name: publishers/ai-models/models/<model>` with `/v1/…`), so a
+path hardcoded for one model breaks on the swap; and `rhxintel-loan/gemma-4-26b-tdx`
+is `Ready: False`, so it is not a candidate despite appearing in the namespace.
+
 ## Deferred until after staging
 
 HA and PDBs, autoscaling (the HPAs visible in `ai-models` belong to leftover
