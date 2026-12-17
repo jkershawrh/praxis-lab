@@ -348,6 +348,11 @@ on this cluster. Two consequences worth stating plainly:
   reachable from a pod and **not** from a laptop over the VPN. The VPN reaches
   the API server and the `*.apps` Routes, not ClusterIP. From a workstation, use
   `oc port-forward`.
+- The two Routes that *do* exist, in `praxis-ai-gateway`, are **not this stack**.
+  `praxis-ai`'s config routes `/v1/` to `mock-backend:8000` (verified
+  2026-12-17), so it answers with plausible mock completions and never reaches
+  qwen or granite. If someone demos that URL and it "works", nothing has been
+  proven; if they benchmark it, the numbers are the mock's.
 - `qs-factory` has `pod-security.kubernetes.io/{audit,warn}=restricted` but **no
   `enforce` label**, so restrictive manifests produce warnings rather than
   rejections. (This differs from `agma-spike`, which enforces restricted and
@@ -373,6 +378,17 @@ Two details that look like bugs and are not:
   branch, so a user with an account needs no API key: measured `200` in 1.05 s
   with no key minted. Which subscription applies is still the one named on the
   request (or on the key, when a key is used) — see "Quota policy" above.
+
+**The key in `qs-factory` expires.** `praxis-single` sends
+`MAAS_API_KEY` from `secret/maas-api-key` (created 2026-12-16), and `maas-api`
+caps key lifetime at 90 days (`API_KEY_MAX_EXPIRATION_DAYS=90`); a sweep job
+(`redhat-ai-gateway-infra/maas-api-key-cleanup`, every 15 min) deletes keys once
+they lapse. The exact `expiresAt` was **not recorded when it was minted**, so
+treat **2027-03-16** as the hard backstop and renew before it. A lapsed key is a
+bare `401` with an empty body — and since Praxis logs nothing for successful
+requests either, the only visible difference is `x-ext-auth-reason:
+Authentication required` at the gateway, which is the same 401 a forged key gets.
+Minting and recording the `id`/`expiresAt` is in `../factory/README.md`.
 
 Traps to repeat to anyone new: Praxis writes **no log line for a successful
 request** and its image has no shell, so empty logs and a failed `exec` are
