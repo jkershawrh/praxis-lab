@@ -193,7 +193,7 @@ which looks exactly like a dead deployment.
   enough and ~105 s was; hammering it produced `429` after `429`. Sleep longer
   than the window, not shorter.
 - **A metered key is the safe way to see a `429`.** 120 tokens/minute is spent
-  in one large request, and it leaves the shared 1M/hour budget alone. That is
+  in one large request, and it never touches the hourly budget. That is
   what the shape above was measured with.
 
 ## Shared, and not yours alone
@@ -202,14 +202,17 @@ Both `MaaSSubscription`s are owned by `system:authenticated`, so any
 authenticated caller is eligible. Which one applies is decided by the
 `subscription` you name when you mint the key — **not** by `priority`. Measured
 here: a key minted with `"subscription":"maas-metered"` was refused at 120
-tokens/minute while `maas-unlimited` (1,000,000 tokens/hour, `priority: 20`)
-also covered the same identity. `mint-key.sh` defaults to `maas-unlimited`, so:
+tokens/minute while `maas-unlimited` (100,000,000 tokens/hour since 2026-12-17,
+`priority: 20`) also covered the same identity. `mint-key.sh` defaults to
+`maas-unlimited`, so:
 
 - **A default key shares one ceiling with the demo**: the demo's canary runs six
   requests every 30 minutes, and the demo recording draws on the same budget.
-- **Functional testing is fine; load testing is not.** 1M tokens/hour is roughly
-  2.1 requests/second of demo-sized traffic. A burst test can `429` a recording
-  that is happening at the same time.
+- **Load testing is no longer a quota problem, but still a shared-stack
+  problem.** The ceiling is ~210 rps of demo-sized traffic against a ~39 rps
+  engine limit, so a load test will not exhaust it (it would take ~5 hours at
+  maximum rate). It will still contend with a recording happening at the same
+  time — announce it, or use a subscription of your own.
 - **A metered key is the exception, and a useful one.** 120 tokens/minute, spent
   by a single large request, and it never touches the hourly budget. Use it to
   exercise failure paths. The limit is aggregated per subscription and model

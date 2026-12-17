@@ -232,15 +232,20 @@ delete-the-pods dance is the only supported path. Raw record:
 
 ## Quota policy (staging testers)
 
-`maas-unlimited` is **1M tokens/hour** ≈ `7,500` requests/hour ≈ **2.1 rps
-sustained** at ~132 tokens/request. That is not a suggestion: at the accelerator's
-measured sustained rate (~41 rps on two replicas) the hour's budget is gone in
-~3 minutes.
+`maas-unlimited` is **100M tokens/hour** as of 2026-12-17 (it was 1M until
+then). The stack tops out at ~39 rps end to end and spends ~18M tokens/hour at
+that rate, so the pool cannot exhaust the ceiling in under ~5 hours of continuous
+maximum load. At ~132 tokens/request that is ~210 rps of allowed demo traffic
+against a ~39 rps engine ceiling: the engines bind, not the quota.
+
+The limit used to be a tester-facing rule — 1M/hour is ~2.1 rps sustained, so one
+person's load test starved everyone else for the rest of the hour. That is no
+longer true by budget. It is still true that a soak excludes other testers for
+its duration, and a 429 still means something specific:
 
 - Load tests are announced, or run against a subscription created for them.
-- One shared key means one tester's load test starves everyone else for the rest
-  of the hour, and the symptom is 429s that look like a stack limit.
-- `maas-metered` (120 tokens/minute) is for demonstrating the 429 beat, and the
+- Check which subscription the key names. `maas-metered` (120 tokens/minute) is
+  for demonstrating the 429 beat, and its throttle is the one to demonstrate. The
   beat is now measured on `qwen25-3b-maas` (2026-12-16, `qs-factory`): from an
   empty window, a `max_tokens: 150` call answered `200` and the next two tiny
   calls answered `429`. The check runs at the **start** of a request against

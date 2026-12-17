@@ -145,11 +145,14 @@ probe.out | awk -F, 'NR>1 && $3!=200 {print "non-200:", $0}'
    batching: "Design a cache." went `MEDIUM` 20/20 sequentially but split 34/26
    between the two models in one 32-concurrent burst. Record the response
    `model`.
-4. **Stay under the quota.** `maas-unlimited` is 1M tokens/hour; one
-   `max_tokens=32` accelerator request bills ~132 tokens, so a sustained ~41 rps
-   (the measured two-replica rate) exhausts it in **~3 minutes**. Long runs hit
-   429 and look like a stack limit. A 20-second run at 41 rps is ~820 requests
-   ≈ 108k tokens, which is why the short runs stay clean.
+4. **Know which subscription the key names.** `maas-unlimited` is 100M
+   tokens/hour since 2026-12-17 (it was 1M before, i.e. ~2.5–3 minutes at ~41
+   rps). One `max_tokens=32` accelerator request bills ~132 tokens, so at the
+   measured ~39 rps full tilt the stack spends ~18M/hour — about a fifth of the
+   ceiling, and exhausting it would take ~5 hours. A 429 under `maas-unlimited` is
+   therefore a defect now; a 429 under `maas-metered` (120 tokens/minute) is the
+   demo working. This harness would rather see a real throughput wall than a
+   quota one, so check the subscription first.
 5. **Watch the client, not just the stack.** `probe.sh`'s usual client —
    `deploy/maas-api` — is 0.5 CPU / 256 MiB with `ulimit -n 1024`, and its `/tmp`
    is read-only (`curl -o /tmp/...` yields `000`). At 256 concurrent it

@@ -12,8 +12,8 @@ kind: Kustomization
 #
 # What is intentionally absent: the two LLMInferenceServices (the models belong
 # to `ai-models` and to the MaaS install, not to this tenant), the e2e CronJob
-# (it would spend the shared 1M tokens/hour ceiling on canary traffic), and the
-# demo's Namespace object.
+# (it asserts demo-specific routing, not this tenant's), and the demo's
+# Namespace object.
 namespace: qs-factory
 
 resources:

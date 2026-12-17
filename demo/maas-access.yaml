@@ -44,7 +44,12 @@ spec:
       - name: system:authenticated
     users: []
 ---
-# Default binding: a high ceiling, so latency measurements are not rate-limited.
+# Default binding: a ceiling high enough that the stack, not the quota, is the
+# limit. At the measured ceiling (~39 rps of 132-token requests) an hour of
+# full-tilt load spends ~18M tokens, so 100M is ~5x headroom and a 429 on this
+# subscription is now a bug rather than a budget. It was 1M until 2026-12-17,
+# which is ~2.1 rps sustained -- below what the stack can do, so every soak
+# turned into a 429 experiment instead of a measurement.
 # `unlimited: true` is documented for 3.5 but rejected by this cluster's webhook
 # ("tokenRateLimits: Required value"), so "unlimited" is a real number.
 apiVersion: maas.opendatahub.io/v1alpha1
@@ -61,17 +66,17 @@ spec:
     - name: qwen25-3b-maas
       namespace: ai-models
       tokenRateLimits:
-        - limit: 1000000
+        - limit: 100000000
           window: 1h
     - name: granite-31-8b-maas
       namespace: ai-models
       tokenRateLimits:
-        - limit: 1000000
+        - limit: 100000000
           window: 1h
     - name: qwen3-14b-maas
       namespace: ai-models
       tokenRateLimits:
-        - limit: 1000000
+        - limit: 100000000
           window: 1h
   priority: 20
 ---

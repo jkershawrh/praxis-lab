@@ -28,8 +28,8 @@ metadata:
   name: granite-31-8b-maas
   namespace: ai-models
 ---
-# The demo's routing canary. Every run is 6 requests against the shared
-# 1M tokens/hour ceiling, and it asserts demo-specific routing (SIMPLE vs else).
+# The demo's routing canary. Every run is 6 requests, and it asserts
+# demo-specific routing (SIMPLE vs else) against the demo's own services.
 # Testers run their own checks; a canary for someone else's config is noise.
 $patch: delete
 apiVersion: batch/v1

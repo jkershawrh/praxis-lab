@@ -120,9 +120,9 @@ Two properties worth stating, since an untested assertion is worse than none:
   purpose), it reports `FAIL SIMPLE model qwen25-3b-maas, wanted
   granite-31-8b-maas (label SIMPLE)` and `FAILED: 1 of 5 checks`, exit 1.
 - **It is cheap.** Six requests per run, ~80 tokens each (`max_tokens: 24`), so
-  30-minute cadence is roughly 1k tokens/hour against the 1M/hour quota — 0.1%.
-  `backoffLimit: 0` because a misroute is deterministic; retrying only spends
-  quota.
+  30-minute cadence is roughly 1k tokens/hour against the 100M/hour ceiling —
+  0.001%. `backoffLimit: 0` because a misroute is deterministic; retrying only
+  spends quota.
 
 ## Health and metrics
 

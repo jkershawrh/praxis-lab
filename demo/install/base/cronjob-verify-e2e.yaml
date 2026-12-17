@@ -7,8 +7,8 @@
 # which is what scripts/verify-e2e.sh does with ASSERT=1.
 #
 # Cost: 6 requests per run (~80 tokens each, max_tokens 24), so every 30
-# minutes is ~1k tokens/hour against a 1M/hour quota — 0.1%. Deliberately not
-# every minute: this is a canary for config drift, not a load test.
+# minutes is ~1k tokens/hour against a 100M/hour ceiling — 0.001%. Deliberately
+# not every minute: this is a canary for config drift, not a load test.
 ---
 apiVersion: batch/v1
 kind: CronJob

@@ -168,9 +168,10 @@ on one node with no PDB.
 
 **128 concurrent is where measurement stopped, not where the stack stopped:**
 at 256 the 256 MiB load-generator pod was OOMKilled and returned a handful of
-rows. There is no 256 figure for either branch. The real long-run ceiling is the
-subscription — 1M tokens/hour ≈ **2.1 rps sustained**, which ~41 rps burns in
-about 3 minutes.
+rows. There is no 256 figure for either branch. The long-run ceiling used to be
+the subscription — 1M tokens/hour ≈ **2.1 rps sustained**, which ~41 rps burned
+in about 3 minutes. Since 2026-12-17 it is **100M tokens/hour**, i.e. ~210 rps of
+demo traffic, so the engines bind before the quota does; see `SCALE-TESTS.md`.
 
 The CPU wall turned out to be vLLM's own thread pinning, not the hardware: with
 `VLLM_CPU_OMP_THREADS_BIND=auto` it uses one NUMA node (23 cores) no matter what

@@ -199,7 +199,7 @@ grey-on-grey. Avoid scrolling during beats; everything important above the fold.
 | Classifier | `deploy/classify-shim`, Service `classify-shim:8081`, `POST /classify`, gRPC target `bakeoff-llm-d-sc.ai-models.svc:50051` |
 | llm-d-sc | gRPC **only** (50051). No HTTP, no metrics endpoint — a UI cannot scrape it; its output is only visible via the shim's `ranked` array |
 | MaaS gateway | `maas-default-gateway-data-science-gateway-class.openshift-ingress.svc:443` — **443 only; 8443 hangs** (burned one 120s timeout already) |
-| MaaS key | Secret `agma-spike/maas-api-key`, key `MAAS_API_KEY`, subscription `maas-unlimited` (1,000,000 tok/1h) |
+| MaaS key | Secret `agma-spike/maas-api-key`, key `MAAS_API_KEY`, subscription `maas-unlimited` (100,000,000 tok/1h since 2026-12-17; was 1,000,000) |
 | Quota scene | Subscription `maas-metered` exists: 120 tokens / 1m per model |
 | Models | `qwen25-3b-maas` (no accelerator request → CPU), `granite-31-8b-maas` (1 × `habana.ai/gaudi`) |
 | Accelerator capacity | 8 allocatable, **8 held** (two are `granite`) — do **not** count on scheduling anything new |

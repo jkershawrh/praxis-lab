@@ -209,8 +209,10 @@ behind it either.
 - **A cause for the CPU tail at 4–16 concurrent**, or for why CPU throughput
   rises past its own 16-slot batch.
 - **Quota behaviour under this load.** It was removed from the experiment: the
-  subscription ceiling was raised to 100M/hour for the window and restored to
-  1M/hour afterwards. No `429` was observed, by construction.
+  subscription ceiling was raised to 100M/hour for the window (and made permanent
+  afterwards), so at the measured 39 rps the stack spends ~18M an hour and cannot
+  reach the ceiling. No `429` was observed, by construction. The throttle itself
+  is demonstrated separately on `maas-metered`; see §7.
 
 Record of the run: the per-level `results.tsv` files are in `$TMPDIR/fixed-load/`
 and are not committed; the tables above are transcribed from them.
@@ -353,15 +355,25 @@ restarts. The client died; the models did not. So:
   this table's rising numbers are the burst effect described above, not evidence
   of spare capacity.
 
-### The sustained ceiling is the quota, not the engines
+### The sustained ceiling was the quota; since 2026-12-17 it is the engines
 
-The 1M token/hour `maas-unlimited` allowance is the real long-run limit for both
-branches. At ~132 tokens per request (100 prompt + 32 completion) that is
-**~7,500 requests/hour ≈ 2.1 rps sustained for an hour**, for the pool as a
-whole. At the measured accelerator sustained rate (~41 rps on two replicas) the
-hour's tokens are gone in **about 3 minutes** — which is why these runs show no
-429s (they are shorter than that) and why a long test would not behave like these
-numbers. See §7: a quota throttle looks exactly like a throughput wall.
+Until 2026-12-17 the 1M token/hour `maas-unlimited` allowance was the real
+long-run limit for both branches. At ~132 tokens per request (100 prompt + 32
+completion) that was **~7,500 requests/hour ≈ 2.1 rps sustained for an hour**, for
+the pool as a whole; at the measured accelerator sustained rate (~41 rps on two
+replicas) the hour's tokens were gone in **about 3 minutes**. That is why the
+runs above show no 429s — they are shorter than that — and why a long test would
+not have behaved like these numbers.
+
+The ceiling is now **100M tokens/hour**, raised on request and left in place. The
+same arithmetic turns it into a ceiling that cannot be reached: 100M/hour is
+**~210 rps of demo-sized traffic**, and the stack tops out at **39 rps** measured
+end to end ("Step ramp"). Full-tilt for a full hour spends **~18M tokens**, about
+a fifth of the allowance, so exhausting 100M would take **~5 hours of continuous
+maximum load**. Read that as the intended consequence: from here a `429` on this
+subscription is a defect, not a budget. The *shape* of the throttle is still real
+and still demonstrated — `maas-metered` (120 tokens/minute) remains the way to see
+it, see §7.
 
 ## Where the bottleneck is
 
@@ -480,13 +492,22 @@ is why the second accelerator replica declares 1 CPU rather than 4.
 
 ### 7. The quota is a throttle that looks like a bottleneck
 
-`maas-unlimited` is **1,000,000 tokens/hour**. One accelerator request at
-`max_tokens=32` billed **132 tokens** (100 prompt + 32 completion). At the
-measured 38–50 rps that is ~5,000–6,600 tokens/s ≈ **18–24M tokens/hour**, so the
-key is exhausted in roughly **2.5–3 minutes** of full-tilt load. A longer run
-will start returning 429s and look like a stack limit. It is not. Read the other
-way: 1M tokens/hour is **~7,500 requests/hour ≈ 2.1 rps sustained**, which is
-the only rate this stack can hold for an hour.
+The arithmetic of a token quota, kept because it is the reason the numbers moved
+and because `maas-metered` still demonstrates it:
+
+**One accelerator request at `max_tokens=32` bills 132 tokens** (100 prompt + 32
+completion). At the measured 38–50 rps burst rate that is ~5,000–6,600 tokens/s ≈
+**18–24M tokens/hour**. Under the old **1,000,000 tokens/hour** allowance the key
+was exhausted in roughly **2.5–3 minutes** of full-tilt load, and a longer run
+returned 429s that look exactly like a stack limit. Read the other way, 1M/hour
+was **~7,500 requests/hour ≈ 2.1 rps sustained** — the only rate that fit in an
+hour, and below what the stack can do.
+
+That ceiling is **100,000,000 tokens/hour** as of 2026-12-17, so at the measured
+39 rps the stack now spends ~18M in an hour and cannot reach the limit at all.
+The lesson survives the number: **if a long run starts returning 429s, suspect the
+subscription before the stack**, and check which subscription the key names
+(`maas-metered` is 120 tokens/minute and is reachable on purpose).
 
 Limitador's own counters corroborate the per-request cost from the server side,
 which the client-side arithmetic cannot. Across the 2026-12-17 step ramp,
@@ -494,9 +515,9 @@ which the client-side arithmetic cannot. Across the 2026-12-17 step ramp,
 CPU prompt and ≈151 for the larger accelerator prompt** — the same order as the
 132-token bill, and proportional to prompt length rather than to measured
 completion length. *Inference, not a documented unit:* that counter is counting
-tokens. On that reading the whole two-branch ramp cost **≈392k tokens, ~39% of one
-hour** — and it was run with the ceiling raised to 100M/hour and restored
-afterwards, so the run itself is not evidence about the 1M limit.
+tokens. On that reading the whole two-branch ramp cost **≈392k tokens, ~0.4% of
+the current allowance** — which is what made a 20-minute soak affordable the same
+day.
 
 ## Tradeoffs
 
@@ -530,7 +551,7 @@ the rest are things worth trying, not a record of improvements.
 | `--max-model-len` | 4096 | Context ceiling | Memory per sequence |
 | `--gpu-memory-utilization` | 0.60 (CPU model) | KV cache size | OOM / preemption if raised blindly |
 | `--enforce-eager` (CPU model) | on | Removes graph capture | Turning it off is the only obvious CPU decode lever; untested on this image |
-| Subscription `tokenRateLimits` | 1M / 1h | Removes the 3-minute quota wall | Weakens the 429 demo beat — use the metered subscription for that |
+| Subscription `tokenRateLimits` | **100M / 1h** (**changed**, was 1M / 1h) | Removes the quota entirely from the measurement — ~210 rps worth of demo traffic, against a 39 rps stack | Weakens the 429 demo beat — use the metered subscription for that |
 | Accelerator replicas | **2** (**changed**, was 1); 8 allocatable, **0 free** | More `granite` throughput: ~1.4×, ~41 rps vs 27–31 sustained, additive and uncontended | Nothing can be added without freeing a card; the second replica only fits once `requests.cpu` drops to 1; a rolling update deadlocks (trap 10) |
 | Model `requests.cpu` (accelerator) | **1** (**changed**, was 4); limit still 16 | Room for a second replica on a 98%-requested node — ~3.3 cores of headroom instead of ~0.3 | The request no longer covers measured use (1–3 cores per pod), so under real CPU pressure this pod is throttled first |
 | CPU model replicas | 1 | More `qwen` capacity | Needs 8 uncommitted cores (**~3.3 available** → `Pending`) *and* a per-replica bind; `auto` pins every replica to the same 23 cores. See the tuning section |
@@ -734,8 +755,10 @@ turn the inferences above into measurements, and both come from the model's own
    condition rather than a property of a request — an inference, not a measurement.
    Total for the day: **118 POSTs through this gateway, 5 × `500`.**
 
-2. **Quota, not capacity.** 1M tokens/hour ≈ 2.5–3 minutes at 38–50 rps. A 429 in a
-   long run is the subscription, not the stack.
+2. **Quota, not capacity.** The ceiling is 100M tokens/hour as of 2026-12-17, so
+   the stack (~18M/hour at 39 rps) cannot reach it; a 429 in a long run is now
+   the subscription named by the key, not the stack. Before that date it was 1M,
+   i.e. ~2.5–3 minutes at 38–50 rps. Check which subscription the key names.
 3. **The classifier cache.** `LLM_D_SC_CACHE=exact` makes repeated prompts
    free. Vary the suffix every request.
 4. **Borderline labels flip under batching.** "Design a cache." variants
