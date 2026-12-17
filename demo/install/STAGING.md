@@ -230,6 +230,16 @@ and the root `README.md` are the ones kept current.
    5xx, and the 300 s timeout is worth re-checking against the real tokenizer
    latency.
 
+9. **The thinking model's startup probe is shorter than its cold start.** The
+   `LLMInferenceService` sets `periodSeconds 10 × failureThreshold 60` = 600 s.
+   At 32768 context that model needs ~10 min of weight load plus a 90-step
+   prompt warmup, which overruns the budget, so the pod is killed once (exit
+   `137`, reason `Error` — *not* `OOMKilled`) and only succeeds on the second
+   attempt because the weights are then in page cache. Any cold start, including
+   a node drain, pays that double restart and reads like an OOM if you go by the
+   exit code alone. Fixed by raising the probe budget on that one model; see
+   `overlays/rhgaudi3s2/evidence/2026-12-17-14b-and-thinking-30b.md` §4.
+
 `/ready` still cannot see a misroute, and never will: it reports process and
 config health, not routing. The Job plus the alert close that window, and both
 are now live. The remaining exposure is item 2 — the alert exists but does not
@@ -299,8 +309,10 @@ its duration, and a 429 still means something specific:
 |---|---|---|---|
 | `qwen25-3b-maas` (CPU) | 8 CPU, 24Gi | 48 CPU, 32Gi | The 8-core request is what blocks a second replica |
 | `granite-31-8b-cpu-maas` (CPU) | 8 CPU, 44Gi | 32 CPU, 52Gi | Added 2026-12-17. Requests the same 8 cores as the 3B, so it is a like-for-like swap for the SIMPLE branch, not new load |
-| `granite-31-8b-maas` | 1 CPU, 32Gi, 1 accelerator (overlay; base declares 4 CPU) | 16 CPU, 64Gi, 1 accelerator | 8 cards allocatable on this node, **2 free** as of 2026-12-17 (see below); the pair holds 2, and `granite-31-8b-accel-predictor` holds a third. A second replica only fits because the CPU *request* drops to 1 on a 98%-requested node |
-| `qwen3-coder-30b-a3b-maas` | 4 CPU, 64Gi, 1 accelerator | 32 CPU, 128Gi, 1 accelerator | Added 2026-12-17, holds the sixth card. 61 GB of weights on a 120Gi claim in `ai-models`; `--max-model-len=16384 --max-num-seqs=2` |
+| `granite-31-8b-maas` | 1 CPU, 32Gi, 1 accelerator (overlay; base declares 4 CPU) | 16 CPU, 64Gi, 1 accelerator | 8 cards allocatable on this node, **1 free** as of the end of 2026-12-17 (see below); the pair holds 2, and `granite-31-8b-accel-predictor` holds a third. A second replica only fits because the CPU *request* drops to 1 on a 98%-requested node |
+| `qwen3-coder-30b-a3b-maas` | 4 CPU, 64Gi, 1 accelerator | 32 CPU, 128Gi, 1 accelerator | Added 2026-12-17, holds the sixth card. 61 GB of weights on a 120Gi claim in `ai-models`; `--max-model-len=16384 --max-num-seqs=8` (raised from 2 the same day, see below) |
+| `qwen3-14b-maas` | 2 CPU, 32Gi, 1 accelerator | 16 CPU, 64Gi, 1 accelerator | Added 2026-12-17 at **no net cost**: it replaces the unregistered `qwen3-14b` InferenceService on the same claim, so one card in and one card out |
+| `qwen3-30b-thinking-maas` | 4 CPU, 64Gi, 1 accelerator | 32 CPU, 128Gi, 1 accelerator | Added 2026-12-17, holds the seventh card. Same 30B MoE shape as the coder but 57 GB of *different* weights and `--max-model-len=32768 --max-num-seqs=4`. **The only model here above 16k context** |
 | `praxis-single` | 100m, 128Mi | 2 CPU, 512Mi | Measured ~10 millicores at 128 concurrent |
 | `classify-shim` | 50m, 128Mi | 500m, 256Mi | ~130–200 rps capacity, ~10–14× the tuned CPU pool |
 
@@ -321,11 +333,16 @@ False` and holds **no** card — its two replicas are `Pending` on a node-affini
 mismatch, which is unrelated to accelerator capacity and should not be cited as
 evidence of starvation.
 
-**Two additions later the same day** took 0 of the CPU cards and 1 of the Gaudi
-ones: `granite-31-8b-cpu-maas` runs on CPU, and `qwen3-coder-30b-a3b-maas` holds
-the sixth card. So the line above is one step behind reality — **5 of 8 held, 2
-free** as of the end of 2026-12-17. A Gemma-4 26B attempt took the sixth card
-briefly and was withdrawn; it cannot run on this accelerator at all, see
+**Four additions later the same day** changed the Gaudi picture three times
+over. `granite-31-8b-cpu-maas` runs on CPU and took no card at all.
+`qwen3-coder-30b-a3b-maas` took the sixth. `qwen3-30b-thinking-maas` took the
+seventh. `qwen3-14b-maas` took one and gave one back, because it replaces the
+unregistered `qwen3-14b` InferenceService that had been holding a card for a
+model nobody could reach — that object is now scaled to 0, not deleted, so
+rollback is one `scale` command.
+
+**7 of 8 held, 1 free** as of the end of 2026-12-17. A Gemma-4 26B attempt took
+a card briefly and was withdrawn; it cannot run on this accelerator at all, see
 `overlays/rhgaudi3s2/evidence/2026-12-17-gemma-26b-unsupported.md`.
 
 ## Handoff: the `qs-factory` stack, verified 2026-12-17
@@ -408,29 +425,56 @@ the window fails too. Wait ~2 s, or retry with a short backoff.
 
 ### Changing models
 
-MaaS currently registers **four** models, and both subscriptions cover exactly
-those four:
+MaaS currently registers **six** models, and both subscriptions cover exactly
+those six:
 
-| registered model | params | runs on | added |
-|---|---|---|---|
-| `ai-models/qwen25-3b-maas` | 3B | CPU, `vllm-cpu` | original |
-| `ai-models/granite-31-8b-maas` | 8B | 2 × Gaudi | original |
-| `ai-models/granite-31-8b-cpu-maas` | 8B | CPU, `vllm-cpu` | 2026-12-17 |
-| `ai-models/qwen3-coder-30b-a3b-maas` | 30B MoE / 3B active | 1 × Gaudi | 2026-12-17 |
+| registered model | params | runs on | added | for |
+|---|---|---|---|---|
+| `ai-models/qwen25-3b-maas` | 3B | CPU, `vllm-cpu` | original | the SIMPLE branch; fastest thing here |
+| `ai-models/granite-31-8b-maas` | 8B | 2 × Gaudi | original | the default for MEDIUM and up |
+| `ai-models/granite-31-8b-cpu-maas` | 8B | CPU, `vllm-cpu` | 2026-12-17 | an 8B without spending a card; slow |
+| `ai-models/qwen3-14b-maas` | 14B dense | 1 × Gaudi | 2026-12-17 | fast general model, non-thinking |
+| `ai-models/qwen3-30b-thinking-maas` | 30B MoE / 3B active | 1 × Gaudi | 2026-12-17 | explicit reasoning; **32k context** |
+| `ai-models/qwen3-coder-30b-a3b-maas` | 30B MoE / 3B active | 1 × Gaudi | 2026-12-17 | code |
 
-The declarative home for the added pair is `models-cpu-8b.yaml` and
-`models-qwen3-coder.yaml` in the overlay, with the access set in
-`models-access.yaml`. Adding a model there and running `oc apply -k` is the
-whole job; the four objects cannot be applied one at a time and still work,
-because a model without its access entry is refused rather than served.
+The declarative home is one file per model in the overlay
+(`models-cpu-8b.yaml`, `models-qwen3-coder.yaml`, `models-qwen3-14b.yaml`,
+`models-qwen3-30b-thinking.yaml`), with the access set in `models-access.yaml`.
+Adding a model there and running `oc apply -k` is the whole job; the four
+objects cannot be applied one at a time and still work, because a model without
+its access entry is refused rather than served.
 
-Measured, so nobody mistakes the 8B for an upgrade: on CPU it generates
-**2.0–2.2 tok/s against the 3B's 7.2–8.0** (same 8-core request, ~2× the cores
+Three properties of the set are worth knowing before changing it:
+
+- **Speed spans 25×.** Measured on a ~1000-token generation: CPU 8B **2.4
+  tok/s**, CPU 3B **12.4**, thinking 30B **28**, coder 30B **42–45**, 14B dense
+  **59–62**, 8B on two cards **60**. The surprise is that the 14B and the
+  two-card 8B are indistinguishable — one card doing what two do. Route by what
+  the branch can tolerate, not by parameter count.
+- **Only the thinking model goes past 16k.** It runs 32768; everything else is
+  8192 or 16384. Long-document work has exactly one home.
+- **Four thinking requests at once is the ceiling** on the thinking model
+  (`--max-num-seqs=4`), and eight on the coder.
+
+All of the above is measured, not estimated:
+`overlays/rhgaudi3s2/evidence/2026-12-17-14b-and-thinking-30b.md` has the raw
+samples, the KV arithmetic confirmed against the engine log, and the download
+timing. Read §6 of it before quoting any throughput number, including the ones
+in the older evidence files.
+
+Measured, so nobody mistakes the 8B for an upgrade: on CPU it generates **2.4
+tok/s against the 3B's 12.4** over a long generation — 5× slower, not the 3.5×
+that 64-token bursts suggested, because the 8B pays prefill on every request and
+its tokens are individually expensive (same 8-core request, ~2× the cores
 actually used). The SIMPLE branch therefore still points at the 3B. Anything
 latency-sensitive should not be moved to the CPU 8B; the group can name it
 explicitly.
 
 That makes a model change one of three jobs, in ascending cost.
+
+(A later, longer measurement puts the pair at 2.4 against 12.4 tok/s — 5×, not
+3.5×. The 3.5× came from 64-token bursts, where fixed overhead dominates. The
+conclusion does not change; the gap is larger than this file said yesterday.)
 
 **1. Re-point the classifier — cheapest, and it works for any registered
 model.** Patch the map on `qs-factory/praxis-single` and roll it out (~30 s):
@@ -441,16 +485,28 @@ PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL=publishers/ai-models/models/granite-31-8b
 ```
 
 Names use the publisher-path form — the same string `x-gateway-model-name`
-returns, and the form the gateway routes match. A sensible four-tier map once
-the group starts using the big model:
-`SIMPLE=qwen25-3b-maas, else=granite-31-8b-maas`, with COMPLEX/REASONING sent to
-`qwen3-coder-30b-a3b-maas` by name rather than by default.
+returns, and the form the gateway routes match. The map the six models suggest,
+if the group wants the tiers to mean something:
 
-**2. Promote a model that is already running but invisible to MaaS.** Five
+| tier | model | why |
+|---|---|---|
+| SIMPLE | `qwen25-3b-maas` | ~1 s answers at 12 tok/s, and nothing else is close |
+| MEDIUM | `qwen3-14b-maas` | 59–62 tok/s — the fastest model here, on one card |
+| COMPLEX | `qwen3-coder-30b-a3b-maas` | strongest at code, 42–45 tok/s |
+| REASONING | `qwen3-30b-thinking-maas` | the only one that thinks out loud, 28 tok/s |
+| VAGUE | `granite-31-8b-maas` | the incumbent with the most mileage on it |
+
+That is a suggestion, not a commit: the current map is unchanged and points
+SIMPLE at the 3B and everything else at the 8B.
+
+**2. Promote a model that is already running but invisible to MaaS.** Four
 `InferenceService`s in `ai-models` are `Ready` with no `MaasModelRef`:
 `qwen25-3b-cpu`, `granite-31-8b-cpu`, `granite-31-8b-accel`,
-`llama-31-8b-accel`, `qwen3-14b`. `llama-31-8b-accel` and `qwen3-14b` already
-hold accelerator cards, so promoting either costs **no new capacity**. It takes:
+`llama-31-8b-accel`. (`qwen3-14b` was the fifth and is now registered as
+`qwen3-14b-maas`; the old object is still there at 0 replicas.)
+`llama-31-8b-accel` already holds an accelerator card, so promoting it costs
+**no new capacity** — though it duplicates `granite-31-8b-maas` closely enough
+that the value is questionable. It takes:
 
 - a `MaasModelRef` in `ai-models` referencing the workload;
 - adding that model to `maassubscription/maas-unlimited` **and** `maas-metered`
@@ -465,17 +521,41 @@ MaaS means a second object of kind `LLMInferenceService` — which is why the CP
 8B is `granite-31-8b-cpu-maas` and not a pointer at the Ready
 `granite-31-8b-cpu`.
 
+When the old object holds an accelerator card, that second object is free if you
+**scale the old one to 0 rather than deleting it**. That is what
+`qwen3-14b-maas` does: same claim (`pvc://qwen3-14b-model`), same resource
+figures, one card in and one card out. Scaling to 0 also keeps rollback cheap —
+`oc scale --replicas=1` on the old `InferenceService` — where deletion would mean
+rebuilding it from memory. Do not run both: the claim is `ReadWriteOnce`, and
+although NFS tolerates it on a single node, two pods on one card is not what
+anyone wants.
+
 Expect a new `maas-trlp-<model>` TokenRateLimitPolicy; check that it exists. The
 Gateway-level `gateway-default-deny` TRLP has no limits at all, so a model with
 no allow rule is refused rather than silently served.
 
-**3. Add a genuinely new model.** Needs a card (**2 free** as of the end of
+**3. Add a genuinely new model.** Needs a card (**1 free** as of the end of
 2026-12-17) plus whatever the workload itself wants, and then both steps from
 (2).
 
-Before spending a card on any candidate, read two things out of its
-`config.json`: the architecture must be in the image's `vllm/model_executor/models`,
-and **every attention head width must be ≤ 256**. The second check is not
+Before spending a card on any candidate, check three things. The image is not
+the constraint it looks like: `vllm 0.24.0+rhaiv.2` with `transformers 5.9.0`
+reports **360 supported architectures**, so almost anything current is present.
+The constraints are:
+
+1. **Every attention head width ≤ 256.** This is the one that kills models.
+2. **Weights have to fit in 128 GiB with the KV cache.** Weights are ~61 GiB for
+   a 30B at bf16 and 57 GiB for the thinking MoE; KV on the Qwen3-30B-A3B shape
+   is 96 KiB/token, so 32k context costs 3 GiB per sequence. A dense 32B is
+   ~64 GiB of weights, and decode is bandwidth-bound, so it should land near
+   half the dense 14B's 59–62 tok/s — call it 25–30, against the MoE's 42–45.
+   That is an extrapolation from the two measured models, not a measurement;
+   the earlier "8–10 tok/s" figure in this file was a 64-token burst artefact.
+3. **`HF_HUB_OFFLINE` is set in the vLLM image.** A download job must
+   `unset HF_HUB_OFFLINE HF_HUB_TRANSFORMERS_OFFLINE` or `hf download` fails
+   with "offline mode is enabled" after apparently starting. Public repos need
+   no token; in-cluster HF reads measured 90 MB/s, though 8 parallel streams
+   writing to NFS land nearer 20 MB/s end to end (~50 min for 57 GiB). The second check is not
 cosmetic — Gemma-4 26B declares `global_head_dim: 512` and the HPU PagedAttention
 backend raises at engine start, unfixable by arguments (full record:
 `overlays/rhgaudi3s2/evidence/2026-12-17-gemma-26b-unsupported.md`). Qwen3-Coder's

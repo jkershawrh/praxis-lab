@@ -10,6 +10,8 @@ resources:
   # accelerator count, which base/ is not allowed to know (see base/kustomization.yaml).
   - models-cpu-8b.yaml
   - models-qwen3-coder.yaml
+  - models-qwen3-14b.yaml
+  - models-qwen3-30b-thinking.yaml
   - models-access.yaml
 
 # The local registry is a property of the cluster, not of the demo. Pinning the

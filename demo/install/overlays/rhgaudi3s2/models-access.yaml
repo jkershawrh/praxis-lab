@@ -28,6 +28,10 @@ spec:
       namespace: ai-models
     - name: granite-31-8b-cpu-maas
       namespace: ai-models
+    - name: qwen3-14b-maas
+      namespace: ai-models
+    - name: qwen3-30b-thinking-maas
+      namespace: ai-models
     - name: qwen3-coder-30b-a3b-maas
       namespace: ai-models
   # One identity and no group plumbing. A real deployment would name the owning
@@ -63,6 +67,16 @@ spec:
       tokenRateLimits:
         - limit: 100000000
           window: 1h
+    - name: qwen3-14b-maas
+      namespace: ai-models
+      tokenRateLimits:
+        - limit: 100000000
+          window: 1h
+    - name: qwen3-30b-thinking-maas
+      namespace: ai-models
+      tokenRateLimits:
+        - limit: 100000000
+          window: 1h
     - name: qwen3-coder-30b-a3b-maas
       namespace: ai-models
       tokenRateLimits:
@@ -92,6 +106,16 @@ spec:
         - limit: 120
           window: 1m
     - name: granite-31-8b-cpu-maas
+      namespace: ai-models
+      tokenRateLimits:
+        - limit: 120
+          window: 1m
+    - name: qwen3-14b-maas
+      namespace: ai-models
+      tokenRateLimits:
+        - limit: 120
+          window: 1m
+    - name: qwen3-30b-thinking-maas
       namespace: ai-models
       tokenRateLimits:
         - limit: 120

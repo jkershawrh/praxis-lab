@@ -1,0 +1,120 @@
+# A reasoning model: Qwen3-30B-A3B-Thinking-2507 on one Gaudi card.
+#
+# WHY THIS ONE
+#
+# The fleet had a REASONING branch in its selector map and nothing behind it
+# that reasons: granite-31-8B is not a reasoning model, and
+# qwen3-coder-30b-a3b-maas is code-tuned even though it can think. This fills
+# that gap at a speed a person will actually wait for.
+#
+# It is the same shape as the coder -- Qwen3MoeForCausalLM, 30B total, ~3B
+# active per token, head_dim 128 -- so it decodes at the ~20 tok/s already
+# measured on this card, rather than the ~8-10 tok/s a dense 32B would give.
+# That matters more for reasoning than for chat: a thinking answer is thousands
+# of tokens, so 20 tok/s is a 100-second answer where 9 tok/s is a four-minute
+# one.
+#
+# WHY 32K CONTEXT
+#
+# This is the only model on the node above 16k, and long-context work is a
+# plausible first request from a research group. The model is natively 262144
+# tokens; 32768 is chosen for headroom, not because it is the ceiling.
+#
+# KV arithmetic on this exact config (48 layers, 4 KV heads, head_dim 128,
+# bf16) is 96 KiB/token: 3 GiB per sequence at 32k, 12 GiB for 4 sequences.
+# Weights are 57 GiB. That is ~69 GiB of a 128 GiB card, leaving room for the
+# HPU graph.
+#
+# --max-num-seqs=4 is deliberate. Thinking requests occupy their slot for a
+# long time, so a larger queue buys almost nothing; four concurrent thinkers is
+# already more than a small group will queue.
+#
+# All 360 architectures in this image are supported, but the HPU PagedAttention
+# backend caps attention head width at 256 (see
+# evidence/2026-12-17-gemma-26b-unsupported.md). This model's head_dim is 128.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qwen3-30b-thinking-weights
+  namespace: ai-models
+spec:
+  accessModes:
+    - ReadWriteMany
+  storageClassName: nfs-storage
+  resources:
+    requests:
+      storage: 120Gi
+---
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceService
+metadata:
+  name: qwen3-30b-thinking-maas
+  namespace: ai-models
+spec:
+  model:
+    name: qwen3-30b-thinking-maas
+    uri: pvc://qwen3-30b-thinking-weights
+  replicas: 1
+  router:
+    gateway:
+      refs:
+        - name: maas-default-gateway
+          namespace: openshift-ingress
+    route: {}
+  template:
+    containers:
+      - name: main
+        image: registry.redhat.io/rhaii/vllm-gaudi-rhel9@sha256:f44bd360c45f3cd025491cfe608514263a1d00f8a6a5b6cc7ef9df31da749efd
+        args:
+          - --dtype=bfloat16
+          - --max-model-len=32768
+          - --max-num-seqs=4
+          - --enable-force-include-usage
+        resources:
+          requests:
+            cpu: "4"
+            habana.ai/gaudi: "1"
+            memory: 64Gi
+          limits:
+            cpu: "32"
+            habana.ai/gaudi: "1"
+            memory: 128Gi
+        volumeMounts:
+          - name: shm
+            mountPath: /dev/shm
+          - name: habana-logs
+            mountPath: /var/log/habana_logs
+        # The generated startup probe allows 600 s (10 s x 60). This model
+        # overruns that: ~10 min of weight load plus a 90-step prompt warmup at
+        # 32768 costs more than 600 s cold, so the kubelet kills the container
+        # once (exit 137, reason Error -- not OOMKilled) and it only succeeds on
+        # the retry, because the weights are then in page cache. 25 minutes
+        # covers a cold start with room to spare. Liveness and readiness are
+        # left at the generated values: once the server is listening, /health
+        # answers in milliseconds.
+        startupProbe:
+          httpGet:
+            path: /health
+            port: 8000
+            scheme: HTTPS
+          periodSeconds: 10
+          failureThreshold: 150
+          timeoutSeconds: 1
+          successThreshold: 1
+    volumes:
+      - name: shm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 16Gi
+      - name: habana-logs
+        emptyDir: {}
+---
+apiVersion: maas.opendatahub.io/v1alpha1
+kind: MaaSModelRef
+metadata:
+  name: qwen3-30b-thinking-maas
+  namespace: ai-models
+spec:
+  modelRef:
+    kind: LLMInferenceService
+    name: qwen3-30b-thinking-maas

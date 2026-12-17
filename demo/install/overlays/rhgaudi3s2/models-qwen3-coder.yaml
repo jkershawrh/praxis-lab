@@ -24,11 +24,14 @@
 # down, in `Qwen3-Coder-30B-A3B-Instruct/`. The job that populated this claim
 # flattened it.
 #
-# The args are the ones `rhxintel-loan/tca-qwen3-coder-candidate` already
-# carried for this exact model on this exact image -- a tuned 1-card spec that
-# was built for a benchmark but never served traffic. --max-num-seqs=2 is
-# deliberately small: 16384 context on one card spends most of the KV budget,
-# and a research group's first question is quality, not concurrency.
+# The args started as the ones `rhxintel-loan/tca-qwen3-coder-candidate`
+# carried for this exact model on this exact image -- a tuned 1-card spec built
+# for a benchmark. Its --max-num-seqs=2 was too tight for a group, though: two
+# concurrent requests means the third caller queues behind a whole completion.
+# Raised to 8 on 2026-12-17. The KV arithmetic allows it: at 16384 context this
+# config is 96 KiB/token, so 8 sequences is 12 GiB against 61 GiB of weights on
+# a 128 GiB card. Four would have been defensible; eight costs ~6 GiB more and
+# removes the queue.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -65,7 +68,7 @@ spec:
         args:
           - --dtype=bfloat16
           - --max-model-len=16384
-          - --max-num-seqs=2
+          - --max-num-seqs=8
           # Required by MaaS: the gateway meters completion tokens from the
           # reply's usage block, and without this vLLM omits it for some
           # requests. Every registered model on this cluster carries it.

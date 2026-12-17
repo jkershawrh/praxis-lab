@@ -1,0 +1,85 @@
+# Qwen3-14B, registered with MaaS, on the accelerator it was already using.
+#
+# This model costs no capacity. `ai-models/qwen3-14b` has been Ready on one
+# Gaudi card since 2026-12-11 and holds 45Gi of weights on the claim
+# `qwen3-14b-model` (28G used, 8 shards, complete). It was simply never
+# registered with MaaS, so it was a card spent on a model nobody could reach.
+#
+# It cannot be registered in place. `MaasModelRef.modelRef.kind` is an enum of
+# exactly `LLMInferenceService | ExternalModel`, and `qwen3-14b` is a plain
+# `InferenceService`. So this is a second workload serving the same claim, and
+# the old one is scaled to 0 in the same change -- net accelerator cost zero,
+# one card in, one card out. The old object is left at 0 rather than deleted so
+# rollback is "scale it back to 1", not a rebuild.
+#
+# WHY THE NON-THINKING TEMPLATE
+#
+# The claim carries `chat_template_nothink.jinja` and the previous deployment
+# used it deliberately: this 14B is the *fast* general model. It is graded
+# against `qwen3-30b-thinking-maas`, which is the slow, explicit-reasoning one.
+# Two models that both think would be one model with extra steps.
+#
+# `pvc://` mounts the claim at /mnt/models and invokes vLLM with
+# `--model=/mnt/models`; the config.json is already at the claim root, which is
+# why this reuses the claim rather than copying it.
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceService
+metadata:
+  name: qwen3-14b-maas
+  namespace: ai-models
+spec:
+  model:
+    name: qwen3-14b-maas
+    uri: pvc://qwen3-14b-model
+  replicas: 1
+  router:
+    gateway:
+      refs:
+        - name: maas-default-gateway
+          namespace: openshift-ingress
+    route: {}
+  template:
+    containers:
+      - name: main
+        image: registry.redhat.io/rhaii/vllm-gaudi-rhel9@sha256:f44bd360c45f3cd025491cfe608514263a1d00f8a6a5b6cc7ef9df31da749efd
+        args:
+          - --dtype=bfloat16
+          - --max-model-len=16384
+          # The old InferenceService ran 16 sequences of this model on this
+          # card; that number is copied, not guessed.
+          - --max-num-seqs=16
+          - --chat-template=/mnt/models/chat_template_nothink.jinja
+          - --enable-force-include-usage
+        resources:
+          # Exactly the old InferenceService's figures, so the swap is
+          # capacity-neutral by construction.
+          requests:
+            cpu: "2"
+            habana.ai/gaudi: "1"
+            memory: 32Gi
+          limits:
+            cpu: "16"
+            habana.ai/gaudi: "1"
+            memory: 64Gi
+        volumeMounts:
+          - name: shm
+            mountPath: /dev/shm
+          - name: habana-logs
+            mountPath: /var/log/habana_logs
+    volumes:
+      - name: shm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 16Gi
+      - name: habana-logs
+        emptyDir: {}
+---
+apiVersion: maas.opendatahub.io/v1alpha1
+kind: MaaSModelRef
+metadata:
+  name: qwen3-14b-maas
+  namespace: ai-models
+spec:
+  modelRef:
+    kind: LLMInferenceService
+    name: qwen3-14b-maas
