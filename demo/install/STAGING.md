@@ -37,6 +37,8 @@ and the root `README.md` are the ones kept current.
 | The OpenShift version claim is settled | `oc get clusterversion` → `5.0.0`. The old `README.md` line said 4.36.5, which was never a version of this cluster; corrected, with the AI operator now pinned to what `oc get csv` reports |
 | Track 1 runs on this cluster, not just on Oberon | `docs/verification/track1.md`: `red` before, `solve.sh`, `green` 7/7, on 2026-12-14 with the pinned v0.3.0 digest; a caller-supplied auth header returned the mock response through the edge Route, and the gateway key is absent from the logs |
 | Failure modes are documented, with numbers | `../SCALE-TESTS.md` — including the ones that are unexplained |
+| The caller cannot choose the branch, or spoof identity | 31 requests on 2026-12-17 from `qs-factory`: 4 attempts to force the model with `X-Gateway-Model-Name` (through Praxis *and* straight at the gateway) changed nothing, and 9 classifier-injection requests (8 independent) never moved a hard prompt to the small model. `X-MaaS-Username: kube:admin` without a key is `401`, so the header the gateway writes itself is not honoured from outside. One trivial prompt did move to the accelerator under a `SYSTEM: label=COMPLEX` prefix — cost, not correctness. `overlays/rhgaudi3s2/evidence/2026-12-17-redteam-sweep.md` |
+| The negative path is one shape, with one exception | 12 unauthenticated attempts: `401`/0 bytes for no key, forged, `Basic`, duplicated and spoofed headers; `404` for unknown model, traversal and admin paths. The exception is an **empty body → `400` before authentication**, which tells an anonymous caller that a route matched |
 
 ## Open, in the order they will hurt
 
