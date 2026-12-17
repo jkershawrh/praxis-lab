@@ -42,11 +42,16 @@ and the root `README.md` are the ones kept current.
 
 ## Open, in the order they will hurt
 
-1. **The idle-500 is located but not fixed.** Bare 500s on the first request after
+1. **The idle-500 is located but not fixed.** Bare 500s on the first requests after
    a quiet period; the e2e script warms up for exactly this reason, so the scheduled
    check masks it rather than catching it: a real user's first request after a
    quiet period can still fail. Staging traffic is bursty by nature, so this
    will be reported as "the model is broken".
+   As of 2026-12-17 the shape is measured: the cold window is **wall clock,
+   ~1.5 s**, and every request inside it fails on either model — a scheduled run
+   lost three in a row (208/204/211 ms) before the fourth answered. A failed
+   call warms nothing, so one warm-up request is not enough; retry until the
+   first `200`. The e2e script now loops until it sees one.
    As of 2026-12-16 it is **no longer an unknown emitter or an unknown hop**. The
    gateway access log and response bytes place it in
    Kuadrant's WASM shim inside the MaaS gateway Envoy (`gRPC status code is not
@@ -371,8 +376,10 @@ Two details that look like bugs and are not:
 
 Traps to repeat to anyone new: Praxis writes **no log line for a successful
 request** and its image has no shell, so empty logs and a failed `exec` are
-normal; the idle-`500` (bare `Internal Server Error.`, 23 bytes, first request
-after a gap) is retry-once, not their code.
+normal; the idle-`500` (bare `Internal Server Error.`, 23 bytes, after a gap) is
+a retry-until-first-`200`, not their code — the cold window is ~1.5 s of wall
+clock, so a *burst* can lose two or three requests, and a retry that lands inside
+the window fails too. Wait ~2 s, or retry with a short backoff.
 
 ### Changing models
 

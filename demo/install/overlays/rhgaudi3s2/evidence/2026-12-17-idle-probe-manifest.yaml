@@ -1,0 +1,91 @@
+# The client that produced the idle-500 evidence of 2026-12-17.
+#
+# Twenty requests, 105 s apart, no warm-up, no retry, one unique epoch in each
+# prompt so the classifier's `exact` cache cannot answer instead of the model.
+# Result: 15 x 200, 5 x 500 (attempts 2, 5, 6, 9, 16) -- see
+# 2026-12-17-idle-500-trigger.md, which quotes this run's log verbatim.
+#
+# Applied as written, run to completion, then deleted; the pod log lived on
+# nothing but the pod, so the two objects are kept here for reproducibility.
+# The same image the CronJob uses, so a re-run needs no extra pull.
+#
+#   oc apply -f 2026-12-17-idle-probe-manifest.yaml
+#   oc -n agma-spike logs -f idle-probe-2
+#
+# To probe the group's stack instead of the demo one, override URL:
+#
+#   URL=http://praxis-single.qs-factory.svc:8080/v1/chat/completions
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: idle-probe-script
+  namespace: agma-spike
+data:
+  probe.sh: |
+    #!/bin/sh
+    # Idle-500 evidence capture. One request per GAP seconds, no warm-up, no retry.
+    set -u
+    URL=${URL:-http://praxis-single.agma-spike.svc:8080/v1/chat/completions}
+    GAP=${GAP:-105}
+    N=${N:-20}
+    echo "PLAN url=$URL gap=${GAP}s attempts=$N start=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    i=0
+    while [ "$i" -lt "$N" ]; do
+      i=$((i + 1))
+      ep=$(date -u +%s)
+      ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      body=$(printf '{"model":"spike-client","messages":[{"role":"user","content":"Idle probe %s attempt %s: what is the capital of Portugal?"}],"max_tokens":16}' "$ep" "$i")
+      meta=$(curl -s --max-time 300 -o "/tmp/body.$i" -w '%{http_code} %{time_total}' \
+        -X POST "$URL" -H 'Content-Type: application/json' -d "$body")
+      code=${meta%% *}
+      took=${meta##* }
+      echo "ATTEMPT $i ts=$ts epoch=$ep http=$code time=$took"
+      if [ "$code" != "200" ]; then
+        echo "FAILURE $i http=$code time=$took body=$(head -c 300 "/tmp/body.$i" | tr '\n' ' ')"
+      fi
+      if [ "$i" -lt "$N" ]; then sleep "$GAP"; fi
+    done
+    echo "DONE at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: idle-probe-2
+  namespace: agma-spike
+  labels:
+    app: idle-probe
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: probe
+      image: registry.redhat.io/rhoai/odh-maas-api-rhel9@sha256:3e8a33c4d4bf440241b6a217952a56fa27b09d903866b7250125eb338ff7bd35
+      command: ["/bin/sh", "/opt/probe/probe.sh"]
+      env:
+        # Listed explicitly (same value as the script's own default) so the
+        # override in the header comment is a real env patch, not a fiction.
+        - name: URL
+          value: http://praxis-single.agma-spike.svc:8080/v1/chat/completions
+        - name: GAP
+          value: "105"
+        - name: "N"
+          value: "20"
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - name: script
+          mountPath: /opt/probe
+      resources:
+        requests:
+          cpu: 10m
+          memory: 64Mi
+  volumes:
+    - name: script
+      configMap:
+        name: idle-probe-script

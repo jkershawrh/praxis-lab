@@ -73,16 +73,38 @@ run() {
   fi
 }
 
-echo "prompt                                       label      http/time              model                  answer"
+# The gateway can return a 23-byte 500 on requests that arrive after a gap. It
+# is a local reply from Kuadrant's WASM shim whose gRPC call to the auth service
+# exceeded its 200 ms budget — the same shape as a deliberate Authorino outage,
+# and not the model (see SCALE-TESTS.md, trap 1).
+#
+# One warm-up call is NOT enough. The cold window is wall-clock, about 1.5 s, so
+# every request inside it fails, and a *failed* call warms nothing: on
+# 2026-12-17T16:00Z a single discarded warm-up let the next two checks fail
+# (208/204/211 ms, one on each model) before the fourth succeeded. A scheduled
+# run is always idle, so loop until something actually answers, then measure.
+# Six attempts spread over ~5 s clears the window with margin, and stays inside
+# the CronJob's activeDeadlineSeconds (6*10 + 5 s, plus 5*90 s for the checks).
+warm=0
+code=none
+while [ "$warm" -lt 6 ]; do
+  warm=$((warm + 1))
+  code=$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' -X POST "$PRAXIS" \
+    -H 'Content-Type: application/json' \
+    -d '{"model":"warmup","messages":[{"role":"user","content":"warm-up"}],"max_tokens":8}')
+  [ "$code" = "200" ] && break
+  sleep 1
+done
+if [ "$code" = "200" ]; then
+  printf 'warm-up: %s attempt(s), last %s\n' "$warm" "$code"
+else
+  # Six spaced attempts and still no 200 is not a cold start. Say so, loudly,
+  # rather than letting five confusing check failures speak for the stack.
+  printf 'FAIL warm-up: never reached 200 in %s attempts (last %s) -- the stack is down, not cold\n' "$warm" "$code"
+  [ "$ASSERT" = "1" ] && exit 1
+fi
 
-# The gateway can return a 23-byte 500 on the first request after ~80 s idle.
-# It is a local reply from Kuadrant's WASM shim whose gRPC call to the auth
-# service failed — the same shape as a deliberate Authorino outage, and not the
-# model (see SCALE-TESTS.md, trap 1). Burn one call so the five readings
-# below are about routing, not connection reuse. A scheduled run is *always*
-# idle, so this warm-up is load-bearing for the CronJob, not just a convenience.
-curl -s --max-time 60 -o /dev/null -X POST "$PRAXIS" -H 'Content-Type: application/json' \
-  -d '{"model":"warmup","messages":[{"role":"user","content":"warm-up"}],"max_tokens":8}' || true
+echo "prompt                                       label      http/time              model                  answer"
 
 run SIMPLE    "What is the capital of Portugal?"
 run MEDIUM    "Write a Python function that reads a CSV file and returns the total of one column."

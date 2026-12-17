@@ -28,8 +28,9 @@ where the bottleneck is, what each fix costs, and which knobs actually move.
   prompt measures the cache, not the stack.
 - **Model verified per request.** The response body `model` was recorded for
   every call, so a misroute cannot hide inside an aggregate.
-- **Warm-up first.** The first request after an idle period can fail (see
-  Traps), so each run begins with one throwaway request.
+- **Warm-up first.** The first requests after an idle period can fail, and a
+  failed warm-up warms nothing (see Traps), so each run repeats a throwaway
+  request until one returns `200` before measuring anything.
 
 Tables show **batch throughput** = requests ÷ wall clock of the whole batch.
 That is not per-request `1/latency`; the two differ under concurrency.
@@ -686,6 +687,15 @@ turn the inferences above into measurements, and both come from the model's own
    requests, one fired after 28 minutes of quiet and the rest 105 s apart (trap 1
    below has the run). Every failure observed on 2026-12-16 sits inside one 18-minute
    window, `13:33:25`–`13:51:03`; the 85 minutes of probing since are clean.
+
+   **Burst shape, corrected 2026-12-17.** "First request after idle" is too narrow.
+   A scheduled check at `16:00Z` took three consecutive failures inside 1.3 s —
+   `208 ms` (qwen), `204 ms` (qwen), `211 ms` (granite) — then succeeded on the
+   fourth. So the cold window is **wall clock, roughly 1.5 s**, and it swallows
+   *every* request that lands inside it, on either model, not only the first. A
+   failed call warms nothing, which is why the second and third failed too. The
+   practical rule is therefore not "retry once" but "retry until the first 200",
+   or wait ~2 s after an idle gap before measuring.
 
    **Where it comes from (measured 2026-12-16).** The 500 is produced *inside the
    MaaS gateway's Envoy*, by Kuadrant's WASM shim, before the model is ever asked:
