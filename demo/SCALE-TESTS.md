@@ -793,18 +793,21 @@ turn the inferences above into measurements, and both come from the model's own
    proves nothing at all — Praxis writes no line for a request it answers
    successfully either, so its silence carries no information).
 
-   **The trigger is named, 2026-12-17: a gRPC `UNAVAILABLE` in the
-   authorization path.** Reproduced on the *second* attempt of the Dec 16 probe
-   recipe with the gateway and Authorino logs archived off the pod, so the failure
-   could finally be read instead of inferred. One request id ties three records
-   together: the gateway's local reply (`500`, 23 bytes, 206 ms,
-   `UPSTREAM_HOST: -` -- no upstream ever contacted), Authorino's
-   `"authorized":false, "response":"UNAVAILABLE", "object":{"code":14}` for the
-   same id, and the shim's `gRPC status code is not OK` 4 ms before the give-up.
-   Measured authorization latency, paired per request id across 70 requests:
+   **The failing call is now observed, 2026-12-17: a gRPC `UNAVAILABLE` on the
+   `auth-service` hop.** The location was already established by elimination in
+   the Dec 16 record; what the record said it could not do was observe the RPC
+   itself, because Authorino exposed no per-request metric. Reproduced on the
+   *second* attempt of the Dec 16 probe recipe with the gateway and Authorino logs
+   archived off the pod, so the call could be read at last instead of inferred.
+   One request id ties three records together: the gateway's local reply (`500`,
+   23 bytes, 206 ms, `UPSTREAM_HOST: -` -- no upstream ever contacted),
+   Authorino's `"authorized":false, "response":"UNAVAILABLE",
+   "object":{"code":14}` for the same id, and the shim's
+   `gRPC status code is not OK` 4 ms before the give-up. Measured authorization
+   latency, paired per request id across 70 requests:
    **6.1–41.9 ms healthy, 197.2 ms on the failure** — against the shim's 200 ms
    `auth-service` deadline. So the auth call eats its whole budget once, the shim
-   fails closed, and Praxis is never called. It is not a model warm-up and not the
+   fails closed, and no model is contacted. It is not a model warm-up and not the
    missing upstream timeout.
 
    **What is still unknown: why the auth call slows to 197 ms.** Idleness alone is
