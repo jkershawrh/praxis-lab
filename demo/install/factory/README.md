@@ -131,7 +131,7 @@ it.
 | `403` | JSON | authenticated, but your subscription or policy does not cover that model | documented in the lab, not reproduced here |
 | `404` `NR` `route_not_found` | 0 bytes, ~10–25 ms | no HTTPRoute matched: wrong path, or `X-Gateway-Model-Name` missing/unrecognised | measured here |
 | `429` | **18 bytes**, `Too Many Requests` + newline, `content-type: text/plain`, ~0.1 s | the token limit of the subscription **your key names** is spent. No `ratelimit-*` headers, no `Retry-After`, nothing to tell you the window | measured here, on a `maas-metered` key |
-| `500`, 23 bytes `Internal Server Error.` | plain text | the **auth hop** failed, not the model. Same shape as a deliberate Authorino outage | measured here (a mint attempt) and in `agma-spike` |
+| `500`, 23 bytes `Internal Server Error.` | plain text | the **auth hop** failed, not the model. Same shape as a deliberate Authorino outage | measured here on chat requests (2 of 21, see `evidence/2026-12-16-idle-probe.md`) and on a mint attempt; characterized in `agma-spike` |
 
 The `404` row is the one that wastes afternoons. Calling
 `https://…/v1/chat/completions` yourself only matches the route when the
@@ -157,12 +157,17 @@ which looks exactly like a dead deployment.
 - **Identical prompts get cached labels** (`LLM_D_SC_CACHE=exact`). Do not
   assert that repeating a prompt produces a different classification.
 - **Do not assert latency or throughput.** Measured on this cluster from this
-  namespace: 0.75–0.83 s per demo-sized completion on the CPU branch (1.93–2.75 s
-  for the demo's five-prompt script, which sends longer prompts), 0.22–0.38 s on
-  the accelerator branch, and the first request after a quiet period has returned
-  a 500. A screenshot with a timer in it will eventually be wrong.
-- **A 500 after idleness is retryable, not a bug in your test.** Call once,
-  ignore the result, then measure.
+  namespace: **0.75–2.03 s** per demo-sized completion on the CPU branch, 0.22–0.38 s
+  on the accelerator branch, and the demo's five-prompt script (longer prompts)
+  runs 1.93–2.75 s. The CPU spread is real and is not routing: the same
+  673-byte `qwen25-3b-maas` answer took 0.75–0.83 s in the 9-request routing run
+  and 1.23–2.03 s in a 19-request idle probe the same evening. Quote the range.
+  A screenshot with a timer in it will eventually be wrong.
+- **A 500 after idleness is retryable, not a bug in your test.** Call, ignore a
+  failure, and call again — **twice if you have to**. Measured here on
+  2026-12-16: the first two calls of a run after ~3.5 h of quiet both answered
+  the 23-byte `500` at 0.72 s and 0.99 s, and the following 19 calls were all
+  `200`. Advice that stops at "retry once" would have failed on that run.
 - **Minting a key hits the same 500.** One mint attempt in this namespace
   answered `500` with the 23-byte auth-hop body; the next attempt answered
   `201`. Retry rather than re-reading your token.
@@ -268,6 +273,7 @@ proof that the plumbing works, not that a factory user's key works.
 | `mint-key.sh` plumbing (stdin token, CA mount, 443, gateway reachable) | verified — a real token mints `201`, 307-byte body, `expiresAt` +90 days |
 | The classic scope: the gateway log shows `praxis-single.qs-factory.svc:8080` as the client and the two `kserve-workload-svc` backends as upstream, `via_upstream`, `200` | verified |
 | Both branches route as documented, 9 of 9 requests | verified — `SIMPLE` → `qwen25-3b-maas` (0.75–0.83 s), `MEDIUM`/`COMPLEX` → `granite-31-8b-maas` (0.22–0.38 s) |
+| The idle-`500` reaches this namespace too, at a measured rate | verified — 2 of 21 calls after ~3.5 h quiet, both the 23-byte body, then 19 consecutive `200` at 105 s gaps; `evidence/2026-12-16-idle-probe.md` |
 | Praxis does not log the credential it injects | verified — `grep -c Bearer` over the praxis log is `0` |
 | `MaaS` key API: mint `201`, delete `200`/`404`, no list endpoint, `/v1/subscriptions` `200` | verified — all four states observed |
 | A factory user's own key works end to end | **not verified** — no such account exists. Deferred by decision on 2026-12-16: the account names are unknown and a password cannot travel through chat or a file. See the warning |

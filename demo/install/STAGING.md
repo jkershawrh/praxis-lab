@@ -96,6 +96,13 @@ and the root `README.md` are the ones kept current.
    Full write-up:
    `../SCALE-TESTS.md`, trap 1; raw logs and method:
    `overlays/rhgaudi3s2/evidence/2026-12-16-idle-500.md`.
+   A second, independent namespace was measured later the same evening
+   (`qs-factory`, its own Praxis Deployment, 21 calls at 105 s gaps): **2 in 21**,
+   both at the head of the run after ~3.5 h of quiet, then **19 consecutive 200s**.
+   That is a further data point against "idleness at 105 s triggers it", and it
+   settles one practical question the rate cannot: a single retry is not always
+   enough, because both of those first two calls failed. Raw material:
+   `factory/evidence/2026-12-16-idle-probe.md`.
 2. **A firing alert now reaches a receiver; it still reaches no human.** As of
    2026-12-16 the delivery path works end to end, and the earlier finding stands:
    the platform Alertmanager's config (`openshift-monitoring/alertmanager-main`)
