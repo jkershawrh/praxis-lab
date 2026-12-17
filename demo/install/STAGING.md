@@ -542,11 +542,22 @@ passes 10 of 10:
 
 | tier | model | why this and not the alternative |
 |---|---|---|
-| SIMPLE | `qwen25-3b-maas` | ~1 s answers at 12 tok/s, and nothing else is close on cost |
+| SIMPLE | `qwen25-3b-maas` | ~1 s for trivia at 12.4 tok/s, and nothing else is close on cost — but ~30 s for a paragraph, so treat it as a **cost lane, not a fast lane** |
 | MEDIUM | `qwen3-14b-maas` | 59–62 tok/s — the fastest model here, on one card |
 | COMPLEX | `qwen3-14b-maas` | the coder was the first choice and lost on evidence: the classifier labels *complexity*, not *domain*, so complex prose would have been misfiled onto a code-tuned model. The 14B is the strongest general model on the node |
 | REASONING | `granite-31-8b-maas` | still `else`, and this is a **known gap**, not a decision. See below |
 | VAGUE | — | does not occur. Gibberish scores SIMPLE 0.987; `else` therefore carries REASONING only |
+
+**SIMPLE is a cost lane, and the classifier puts real work in it.** The same
+question in six ordinary phrasings — "explain the difference between a mutex and
+a semaphore" — lands on the 3B four times, at confidence 0.94–0.999. Appending
+"with an example" moves it to the 14B. A confidence floor cannot fix this,
+because the classifier is confident rather than unsure. The cost is measured:
+identical prompt, 3B **29.6 s** / 1495 chars against the 14B's **5.9 s** / 1656
+chars, and 60 s of CPU-lane generation is only ~740 tokens against praxis's
+`read_timeout_ms: 60000`, so a long answer on a misrouted prompt can reach the
+gateway's timeout. Anything that must be quick and correct should be asked of a
+specific model at the gateway, not through the classifier.
 
 Two things this table used to get wrong, both corrected by measurement:
 
@@ -689,16 +700,11 @@ at the claim **root**, not one directory down.
 
 Four things, and the first one is a single command.
 
-**1. Re-apply `qs-factory` so its map matches `agma-spike`.** It renders the same
-`base/` but is applied separately, so it is one revision behind:
-
-```
-oc apply -k demo/install/factory && oc -n qs-factory rollout status deploy/praxis-single
-```
-
-Until this runs, COMPLEX prompts in the group's own tenant still go to the 8B.
-That is the difference between "the routing strategy is in place" and "it is in
-place in the tenant nobody tested".
+**1. ~~Re-apply `qs-factory` so its map matches `agma-spike`.~~ Done 2026-12-17.**
+It rendered the same `base/` but was applied separately and had been one revision
+behind; `oc apply -k demo/install/factory` brought it level, `oc diff -k` on that
+tree is now clean (0 changed lines), and both tenants report the four-tier map.
+Verified end to end in `qs-factory` itself, not just in the demo tenant.
 
 **2. Decide the REASONING tier, and with it the card question.** Three facts now
 sit side by side and only a decision can reconcile them:

@@ -161,6 +161,71 @@ REASONING, while a third card sits behind an unreachable model.
 That is the open decision, and it is now stated with measurements rather than
 by inference. It is not taken in this document.
 
+### 4. The 3B/14B boundary is brittle, and a misroute costs quality *and* time
+
+Found while checking `qs-factory`, not by a test case: the prompt
+
+```
+explain the difference between a mutex and a semaphore
+```
+
+was labelled **SIMPLE** and answered from the CPU 3B. The same question in six
+ordinary phrasings a real user would type:
+
+| phrasing | label | score | margin |
+|---|---|---|---|
+| explain the difference between a mutex and a semaphore | **SIMPLE** | 0.720 | 0.127 |
+| explain the difference … **with an example** | MEDIUM | 0.986 | 1.050 |
+| what is the difference between a mutex and a semaphore | **SIMPLE** | 0.998 | 1.071 |
+| mutex vs semaphore, which should I use for protecting a shared counter | MEDIUM | 0.930 | 0.934 |
+| compare mutex and semaphore | **SIMPLE** | 0.939 | 0.740 |
+| when would you use a semaphore instead of a mutex | **SIMPLE** | 0.990 | 0.983 |
+
+**Four of six land on the 3B**, and they do it with high confidence — 0.94 to
+0.999. This is therefore **not** fixable with a confidence floor: the classifier
+is not unsure, it is confident and wrong. Appending "with an example" moves the
+same question to the 14B at 0.986, which is the tell that this is a phrasing
+artefact rather than a complexity judgement.
+
+Both tenants' shims return identical scores (same image digest, same gRPC
+target), so this is one classifier, not a stale deployment.
+
+What it costs, measured by asking the identical prompt of both models through
+the gateway directly (which also confirms the pin-a-model workaround works):
+
+| model | wall | chars | shape |
+|---|---|---|---|
+| `qwen25-3b-maas` | **29.6 s** | 1495 | correct prose, sectioned with bold headers |
+| `qwen3-14b-maas` | **5.9 s** | 1656 | same content as comparison tables |
+
+So the "cheap" lane is **five times slower** for any answer that runs to a
+paragraph, at 12.4 tok/s against 59-62. Cheap in cores, expensive in the only
+currency the caller experiences. And it has a hard ceiling: praxis sets
+`read_timeout_ms: 60000`, and 60 s of CPU-lane generation is about 740 tokens
+(~3000 characters), so a long answer on a misrouted prompt can reach the
+gateway's read timeout. That is a misroute turning into a client-visible error.
+
+The honest statement for a group is: **SIMPLE is a cost lane, not a fast lane.**
+It is ~1 s for "what is 2+2" and ~30 s for a comparison question. Anything that
+must be quick and correct belongs on the 14B, and the classifier will not
+reliably put it there.
+
+### 5. Pinning a model works — at the gateway, not at praxis
+
+Finding 2 said a client cannot choose a model through praxis. The workaround is
+measured and is the supported path for "I want *that* model":
+
+```
+POST https://<gateway>/v1/chat/completions
+  Host: maas-default-gateway-data-science-gateway-class.openshift-ingress.svc.cluster.local
+  Authorization: Bearer $(oc whoami -t)
+  X-MaaS-Subscription: maas-unlimited
+  {"model": "publishers/ai-models/models/qwen3-14b-maas", ...}
+```
+
+Both models above were reached this way, by name. So the choice is architectural,
+not a limitation: praxis picks for you, the gateway obeys you.
+
 ## Limits of this run
 
 - One sample per case. Latency is indicative, not a percentile.
