@@ -1,0 +1,189 @@
+# PROPOSAL -- not applied, and deliberately not listed in kustomization.yaml.
+#
+# Qwen3-VL-8B-Instruct, a vision model on one Gaudi card.
+#
+# Nothing in this file has been deployed. `oc diff -k demo/install/overlays/
+# rhgaudi3s2` stays clean while it sits here, because an unused file is not a
+# resource. To activate, in one window, in this order:
+#
+#   1. create the claim (this file, first document)
+#   2. run the download Job described below; wait for Complete
+#   3. add `- models-qwen3-vl-8b.yaml` to kustomization.yaml resources
+#   4. add the model to BOTH subscriptions and to maasauthpolicy/maas-demo-access
+#      in models-access.yaml -- a model outside the subscription is not served,
+#      and the gateway's default-deny means "not served" is a 403, not a fallback
+#   5. oc apply -k, then confirm `maas-trlp-qwen3-vl-8b-maas` exists
+#
+# WHY THIS MODEL AND NOT A BIGGER TEXT ONE
+#
+# Vision is the only capability *category* the node lacks. Every other axis is
+# covered: fast general (14B), coding (Coder-30B), explicit reasoning (thinking
+# 30B), cheap (CPU pair). A better text model would be a marginal gain at 25-30
+# tok/s; a vision model is a capability that does not exist here at all.
+#
+# SCREENED 2026-12-17, before spending anything:
+#
+#   text tower     head_dim 128, 32 heads / 8 KV, 36 layers, ctx 262144  -> PASS
+#                  (the HPU PagedAttention cap is 256; Gemma-4 died at 512)
+#   vision tower   hidden 1152 / 16 heads = head_dim 72                  -> PASS
+#   weights        17.5 GB bf16, 4 shards, apache-2.0, ungated           -> fits
+#   KV             144 KiB/token; 32768 ctx = 4.5 GiB/seq; x8 = 36 GiB
+#   per-card math  0.92 x 128 GiB = 91.08 usable, -9.1 graph reserve,
+#                  -16.3 weights = ~65 GiB for KV, so 36 GiB of 65 used
+#
+# The build is not merely arch-compatible. `vllm_gaudi/extension/bucketing/
+# vision.py` carries a dedicated Qwen3-VL entry with its own patch buckets
+# `[196, 256, 441, 480, 576, 900, 1156]` -- the vision encoder path on this
+# accelerator was tuned for this family, which is stronger evidence than the
+# architecture appearing in the 360-arch registry.
+#
+# WHY 32K AND 8 SEQUENCES
+#
+# 32k is the largest context on the node today (the thinking model is at 32k;
+# everything else is 16k). Images are cheap by comparison: a 1280x720 image is
+# ~880 vision tokens at patch 16 / merge 2, so even a four-image prompt is under
+# 4k tokens. 8 sequences is the coder's number and the KV arithmetic above says
+# it fits with room to spare.
+#
+# WHY video IS SET TO ZERO
+#
+# Qwen3-VL accepts video, and video token cost is unbounded in a way an image is
+# not: `temporal_patch_size: 2` folds frames, so a 30-second clip is tens of
+# thousands of tokens and one request can pin the engine for minutes. This is a
+# shared node. Images at 4 per prompt, video refused.
+#
+# THE ONE ARG TO WATCH ON FIRST LOAD
+#
+# `--limit-mm-per-prompt` takes a JSON dict on this vLLM (0.24). If the parser
+# rejects it, the fallback spelling is `image=4,video=0` (no braces, no quotes);
+# either way the failure is a CrashLoop with the argparse error in the first ten
+# lines of log, not a silent misconfiguration.
+#
+# Two things this proposal does NOT do, both one-line follow-ups after the first
+# successful load rather than part of it:
+#   - `--mm-processor-kwargs '{"max_pixels": 1048576}'` caps an oversized image
+#     at ~1024 tokens. The default cap is ~12.8M px, ~12.5k tokens, which the KV
+#     pool survives but which can make one request slow for everyone.
+#   - `--chat-template` is omitted on purpose: this model ships its template in
+#     `tokenizer_config.json`, and the 14B only needed an explicit one because a
+#     nothink template happened to be sitting on that claim.
+#
+# The card: this is the one spend. Three cards are free as of 2026-12-17; using
+# one leaves two, which keeps a surge slot for Gaudi rollouts.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: qwen3-vl-8b-weights
+  namespace: ai-models
+spec:
+  accessModes:
+    - ReadWriteMany
+  storageClassName: nfs-storage
+  resources:
+    requests:
+      # 17.5 GB of safetensors plus tokenizer and a staging margin. The 14B's
+      # claim is 45Gi for 28 GB of weights; this is the same ratio rounded up.
+      storage: 40Gi
+---
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceService
+metadata:
+  name: qwen3-vl-8b-maas
+  namespace: ai-models
+spec:
+  model:
+    name: qwen3-vl-8b-maas
+    uri: pvc://qwen3-vl-8b-weights
+  replicas: 1
+  router:
+    gateway:
+      refs:
+        - name: maas-default-gateway
+          namespace: openshift-ingress
+    route: {}
+  template:
+    containers:
+      - name: main
+        image: registry.redhat.io/rhaii/vllm-gaudi-rhel9@sha256:f44bd360c45f3cd025491cfe608514263a1d00f8a6a5b6cc7ef9df31da749efd
+        args:
+          - --dtype=bfloat16
+          - --max-model-len=32768
+          - --max-num-seqs=8
+          # 4 images per prompt, video refused. See the header on the fallback
+          # spelling if this parser version wants `image=4,video=0`.
+          - '--limit-mm-per-prompt={"image":4,"video":0}'
+          # Required by MaaS: the gateway meters completion tokens from the
+          # reply's usage block. Every registered model here carries it.
+          - --enable-force-include-usage
+        resources:
+          # Scaled from the 14B's figures: 17.5 GB of weights against its 28 GB,
+          # so the same host-memory request with more headroom. The KV cache
+          # lives on the device, not in this budget.
+          requests:
+            cpu: "2"
+            habana.ai/gaudi: "1"
+            memory: 32Gi
+          limits:
+            cpu: "16"
+            habana.ai/gaudi: "1"
+            memory: 64Gi
+        volumeMounts:
+          - name: shm
+            mountPath: /dev/shm
+          - name: habana-logs
+            mountPath: /var/log/habana_logs
+    volumes:
+      - name: shm
+        emptyDir:
+          medium: Memory
+          sizeLimit: 16Gi
+      - name: habana-logs
+        emptyDir: {}
+---
+apiVersion: maas.opendatahub.io/v1alpha1
+kind: MaaSModelRef
+metadata:
+  name: qwen3-vl-8b-maas
+  namespace: ai-models
+spec:
+  modelRef:
+    kind: LLMInferenceService
+    name: qwen3-vl-8b-maas
+# ---
+# Step 2 of the activation list, kept as a comment because it is a one-shot and
+# must not be part of the declarative overlay (a Job in a kustomization is
+# re-created by the next apply and would re-download 17.5 GB).
+#
+# HF_HUB_OFFLINE is set in the vLLM image and inherited by anything built on it,
+# which is exactly the trap recorded in the 2026-12-17 evidence: `hf download`
+# fails with "offline mode is enabled" after appearing to start. Unset all three.
+#
+# apiVersion: batch/v1
+# kind: Job
+# metadata:
+#   name: qwen3-vl-8b-download
+#   namespace: ai-models
+# spec:
+#   backoffLimit: 2
+#   template:
+#     spec:
+#       restartPolicy: Never
+#       containers:
+#         - name: download
+#           image: registry.redhat.io/rhaii/vllm-gaudi-rhel9@sha256:f44bd360c45f3cd025491cfe608514263a1d00f8a6a5b6cc7ef9df31da749efd
+#           command: ["/bin/bash","-lc"]
+#           args:
+#             - unset HF_HUB_OFFLINE HF_HUB_DISABLE_TELEMETRY TRANSFORMERS_OFFLINE
+#               hf download Qwen/Qwen3-VL-8B-Instruct --local-dir /mnt/models
+#           volumeMounts:
+#             - name: weights
+#               mountPath: /mnt/models
+#       volumes:
+#         - name: weights
+#           persistentVolumeClaim:
+#             claimName: qwen3-vl-8b-weights
+#
+# Expect ~15 minutes at the ~20 MB/s that eight streams against NFS measured on
+# this node (single-stream in-cluster is 90 MB/s). Verify `config.json` lands at
+# the claim ROOT -- `uri: pvc://<claim>` mounts at /mnt/models and vLLM is handed
+# `--model=/mnt/models`, so a model directory one level down is not found.

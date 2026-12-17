@@ -615,6 +615,31 @@ silicon. (A second *replica* is the other option, but `replicas: 2` over one
 `ReadWriteOnce` claim is unproven here — the granite pair shares an OCI modelcar,
 not a PVC.)
 
+**The queued spend: Qwen3-VL-8B, one card, drafted 2026-12-17.**
+`overlays/rhgaudi3s2/models-qwen3-vl-8b.yaml` is a complete, reviewed proposal
+that is deliberately **not** in `kustomization.yaml`, so nothing about it is live
+and `oc diff -k` stays clean. It is the only proposal on the shelf, and it exists
+because vision is the single capability *category* this node lacks — every other
+axis (fast general, coding, reasoning, cheap) is covered.
+
+It was screened before anything was spent, and it passes where Gemma-4 failed:
+text `head_dim` 128 (cap 256), vision tower 1152/16 = 72, 17.5 GB of bf16
+weights, apache-2.0 and ungated. KV is 144 KiB/token, so 8 sequences at 32k is
+36 GiB against ~65 GiB available after weights and graph reserve. The strongest
+signal is not the registry: `vllm_gaudi/extension/bucketing/vision.py` has a
+dedicated `qwen3_vl` entry with its own patch buckets, i.e. this accelerator's
+vision path was tuned for the family. Activating it is five ordered steps listed
+at the top of the file; the one unrehearsed step is the first vision-encoder
+load, which is why it wants a window rather than a demo.
+
+Two cheaper options were considered and rejected on the evidence. Embeddings do
+not get a card: MaaS-generated routes publish only `completions`,
+`chat/completions`, `responses` and `messages`, so `/v1/embeddings` is unproven
+through the gateway, and `granite-embedding-125m` already runs on CPU in
+`rhxintel-loan` for free — with ~50 cores now free, a 278M embedder belongs
+there. A 32B dense is larger *and* worse: `head_dim` 128 but 256 KiB/token of KV
+and ~64 GB of weights, extrapolating to 25–30 tok/s against the 30B MoE's 42–45.
+
 Two constraints that outlive any swap: each MaaS model gets its own HTTPRoute
 with fixed paths (`/ai-models/<model>/v1/chat/completions`, or
 `X-Gateway-Model-Name: publishers/ai-models/models/<model>` with `/v1/…`), so a
