@@ -5,8 +5,10 @@ The scripts and the rules that keep a load test honest. Read
 
 There are two harnesses, and they measure different things: `probe.sh` fires one
 **burst** and reports how fast it drains; `fixed-run.sh` holds a **sustained**
-rate for a fixed number of seconds. The sustained figure is 1.5–2× lower. See
-"Sustained load" below.
+rate for a fixed number of seconds. A burst divides by its slowest request, so on
+a clustered latency distribution the sustained figure is 1.5–2× lower — and on a
+tail-dominated one it can come out *higher*. Both directions are measured; see
+"Sustained load" below and `../SCALE-TESTS.md` "Step ramp".
 
 ## Files
 
@@ -65,6 +67,20 @@ It copies `fixed-load.sh` into a client pod (`NS`/`POD`, default
 `agma-spike/loadgen`), runs closed-loop load for `DURATION` seconds, reads
 `results.tsv` back and aggregates it. Timestamps are taken inside the pod, so
 `oc exec` latency is not in the throughput. Every request gets a unique prompt.
+
+The last argument selects the **branch**, and it does so the way a real request
+does: the prompt is the classifier's input, so a hard prompt is what puts load on
+the accelerator. Omitting it sends the SIMPLE question, i.e. the CPU branch.
+
+```sh
+# accelerator branch through the full chain (Praxis injects the key)
+./load/fixed-run.sh accel-c16 16 20 32 \
+  http://praxis-single.agma-spike.svc:8080 spike-client \
+  "Design a microservices architecture for an online store with inventory, orders and payments."
+```
+
+`fixed-load.sh` takes the same argument seventh; it defaults to the SIMPLE
+question so older invocations keep working.
 
 The client pod is not part of the install bundle — it exists only for a run:
 

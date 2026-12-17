@@ -1,9 +1,11 @@
 # Scale tests: where this stack bends
 
 Run 2026-12-11 on `rhgaudi3s2`, against the live demo chain. Every number here
-was measured; inferences are labelled as such. Two things were re-measured on
-2026-12-14 and are dated in place: the idle 500s at the gateway ("Traps") and a
-16-wide control burst per branch ("Control run"). The rest is the 2026-12-11 run. This is a **lab measurement on a
+was measured; inferences are labelled as such. Later runs are dated in place: the
+idle 500s at the gateway and a 16-wide control burst per branch (2026-12-14), the
+one-vs-two-replica accelerator comparison (2026-12-16), and a seven-level
+**sustained** step ramp through the full Praxis path (2026-12-17, section
+"Step ramp"). This is a **lab measurement on a
 shared node**, not a benchmark, and not a capacity plan.
 
 Read `README.md` for what the chain is. This file answers three questions:
@@ -94,6 +96,124 @@ What this shows, and what it does not:
   above, so the wider rows of the matrix and every peak figure are still the
   2026-12-11 numbers.
 
+
+## Step ramp, 2026-12-17: sustained, seven levels, both branches
+
+Everything above this section is a **burst**: `probe.sh` fires `CONC` requests at
+once and divides by the time the wave takes, so its rate is really
+`n / slowest request`. This is the other statistic, and the one the earlier
+sections could not supply. Closed-loop, fixed duration, **through the full Praxis
+path** so the classifier picks the branch exactly as a user's request does.
+
+`demo/load/fixed-run.sh`, 20 s per level, `max_tokens=32`, client
+`agma-spike/loadgen`, client wall clock. **One run per level** — no repeats, so
+read this as a shape, not a range. A warm-up call precedes each branch, which is
+why no idle-500 appears at level 1.
+
+### `SIMPLE` → `qwen25-3b-maas` → CPU
+
+Tuned deployment: 1 replica, 48-core limit, `VLLM_CPU_OMP_THREADS_BIND=0-47`,
+`--max-num-seqs=16`.
+
+| concurrency | requests | rps | mean | p50 | p95 | max |
+|---|---|---|---|---|---|---|
+| 1 | 23 | 1.15 | 0.86 s | 0.84 s | 0.99 s | 1.14 s |
+| 2 | 36 | 1.76 | 1.11 s | 0.99 s | 1.38 s | 3.99 s |
+| 4 | 50 | 2.49 | 1.56 s | 1.12 s | 3.88 s | 4.02 s |
+| 8 | 81 | 3.94 | 1.96 s | 1.21 s | 4.51 s | 4.63 s |
+| 16 | 138 | 6.06 | 2.36 s | 1.65 s | 5.18 s | 5.44 s |
+| 32 | 230 | 8.90 | 3.11 s | 2.89 s | 6.71 s | 7.17 s |
+| 64 | 260 | 9.56 | 5.54 s | 5.96 s | 7.70 s | 10.99 s |
+
+All `200`. Note the tail at 4–16 concurrent: p95 is 3–4× p50 with a max near
+4–5 s, so a minority of requests carry a fixed ~4 s penalty while the rest are
+served in ~1.1 s. That bimodality was visible in the 2026-12-14 control run too
+and is not explained by anything measured here.
+
+### `else` → `granite-31-8b-maas` → Intel accelerator
+
+2 replicas, `requests.cpu: 1`, `--max-num-seqs=16`.
+
+| concurrency | requests | rps | mean | p50 | p95 | max |
+|---|---|---|---|---|---|---|
+| 1 | 34 | 1.75 | 0.56 s | 0.53 s | 0.85 s | 1.01 s |
+| 2 | 66 | 3.32 | 0.59 s | 0.57 s | 1.03 s | 1.08 s |
+| 4 | 127 | 6.24 | 0.63 s | 0.58 s | 1.04 s | 1.11 s |
+| 8 | 227 | 11.47 | 0.68 s | 0.61 s | 1.12 s | 1.23 s |
+| 16 | 390 | 19.83 | 0.78 s | 0.74 s | 1.19 s | 2.14 s |
+| 32 | 640 | 32.03 | 0.97 s | 0.90 s | 1.44 s | 3.14 s |
+| 64 | 810 | 39.01 | 1.55 s | 1.47 s | 2.16 s | 3.89 s |
+
+`200` everywhere except **one `500` in 640** at 32 concurrent (0.16%). It was not
+investigated; at one sample it is neither evidence for nor against the idle-500
+in "Traps". No `429` was returned at any level and limitador's `limited_calls`
+stayed at its resting value (19 / 4) throughout, so nothing here was
+quota-shaped.
+
+### Where the knee is
+
+Throttle cost of the next doubling, and what latency does to buy it:
+
+| Branch | 8 → 16 | 16 → 32 | 32 → 64 | p50 change, 32 → 64 |
+|---|---|---|---|---|
+| CPU | +54% | +47% | **+7%** | 2.89 → 5.96 s (**+106%**) |
+| Intel accelerator | +73% | +62% | **+22%** | 0.90 → 1.47 s (**+64%**) |
+
+**Both knees land at ~32 concurrent**, for the reason that matters here: the last
+doubling of concurrency buys 7% on CPU and 22% on the accelerator while p50 rises
+64–106%. Below 16 both branches still convert concurrency into throughput
+nearly linearly; between 16 and 32 the exchange rate drops to 1:2; past 32 you
+are paying latency for almost nothing.
+
+For the accelerator that is exactly the arithmetic of the deployment: 2 replicas
+× `--max-num-seqs=16` = **32 slots**, and 32 concurrent is where the measured
+curve bends. *Inference:* the slots are the cause. The value was never varied.
+The CPU branch has only one replica × 16 slots, so its bend at 32 is **not** the
+same mechanism — plausibly the engine is not saturated at 16 concurrent and a
+queue is needed to keep its batch full, which is an inference with no experiment
+behind it either.
+
+### What this corrects
+
+1. **The tuned CPU branch does not collapse.** §1 says batch rps falls from 3.94
+   @16 to 2.62 @32. That is the **stock** binding, measured as a wave. On the
+   tuned binding, sustained throughput rises at every level to 9.56 rps @64 and
+   the collapse does not reproduce. So "the CPU knee is 16 enabled by tuning" is
+   the wrong reading of the tuning: tuning raised the ceiling to ~9.5–10 rps
+   sustained and moved the knee to ~32.
+2. **Burst rps and sustained rps are not the same statistic**, and the direction
+   of the gap depends on the latency distribution. A wave divides by its slowest
+   request, so a heavy tail *understates* it: the 2026-12-14 control measured
+   3.43 rps @16 on this same tuned deployment, where 20 s of closed loop at 16
+   gives 6.06. Neither number is wrong; they answer different questions. The old
+   blanket "sustained is 1.5–2× lower" holds where latency is clustered (the
+   accelerator: 39.0 sustained @64 vs 49–51 burst @128) and not where the wave
+   is tail-dominated (CPU).
+3. **End-to-end sustained throughput is no longer unquantified.** §3 could only
+   cite raw-endpoint figures; this run is the full chain with the classifier in
+   it, and it reaches **39.0 rps** at 64 concurrent against the 40.75 rps
+   raw-endpoint measurement at the same level. Praxis plus the classifier cost
+   **~4%** of throughput at this level. That is a single run, not a budget for
+   the proxy.
+
+### What this does not establish
+
+- **A range.** One run per level, 20 s each. Levels 1–4 rest on 23–127 requests,
+  so their tails are thin; nothing here repeats a level on a different hour.
+- **Anything at or above 128 concurrent.** The level was not run: the client cap
+  and the earlier OOMKill put it out of scope, and the burst rows for 128 remain
+  the only data there.
+- **That the knee is stable.** Both bends sit at the one concurrency where the
+  deployment has exactly 32 slots, which is either confirmation or coincidence
+  and this run cannot separate them.
+- **A cause for the CPU tail at 4–16 concurrent**, or for why CPU throughput
+  rises past its own 16-slot batch.
+- **Quota behaviour under this load.** It was removed from the experiment: the
+  subscription ceiling was raised to 100M/hour for the window and restored to
+  1M/hour afterwards. No `429` was observed, by construction.
+
+Record of the run: the per-level `results.tsv` files are in `$TMPDIR/fixed-load/`
+and are not committed; the tables above are transcribed from them.
 
 ## The CPU branch: the wall was thread pinning, then the quota
 
@@ -266,7 +386,12 @@ So `--enforce-eager` CPU decode is slow per bound core, and adding concurrency
 past the 16-slot ceiling buys queueing rather than throughput: batch rps *falls*
 from 3.94 @16 to 2.62 @32 while max latency doubles. Widening the binding
 raises the whole curve ~2.4× (tuning section) and lets it reach 12–14 rps at 64
-concurrent, but does not change that shape.
+concurrent. **The fall itself did not survive that change.** It was measured as a
+wave on the stock binding; 20 s of closed-loop load at each level on the tuned
+binding (2026-12-17, "Step ramp") rises at every level to 9.56 rps @64 with no
+collapse, and puts the knee at ~32 rather than 16. Read the 3.94 → 2.62 fall
+above as a property of the stock binding and of a wave dominated by its slowest
+request, not of the CPU branch as deployed today.
 
 ### 2. One accelerator replica holds 27–31 rps; two hold ~41
 
@@ -322,9 +447,10 @@ It delivered 37.7 rps end to end at 128 concurrent (58.3 in an earlier run; both
 are single-wave burst figures — see "Peak") and its CPU sat at ~10 millicores. It
 is I/O-bound; the default `threads: 2` (the startup log prints `threads=2`; the
 config does not set it) is adequate here. Raising it is not the first thing to
-try. The ~41 rps sustained figure above is raw-endpoint; the full Praxis path was
-**not** re-measured under sustained load at two replicas, so end-to-end sustained
-throughput is unquantified.
+try. The ~41 rps sustained figure above is raw-endpoint. The full Praxis path
+**was** then measured under sustained load at two replicas on 2026-12-17 ("Step
+ramp"): **39.0 rps @64 concurrent**, against 40.75 raw-endpoint at the same level,
+so the proxy plus classifier cost ~4% of throughput. One run each.
 
 ### 4. The shim and llm-d-sc are not the bottleneck
 
@@ -361,6 +487,16 @@ key is exhausted in roughly **2.5–3 minutes** of full-tilt load. A longer run
 will start returning 429s and look like a stack limit. It is not. Read the other
 way: 1M tokens/hour is **~7,500 requests/hour ≈ 2.1 rps sustained**, which is
 the only rate this stack can hold for an hour.
+
+Limitador's own counters corroborate the per-request cost from the server side,
+which the client-side arithmetic cannot. Across the 2026-12-17 step ramp,
+`authorized_hits` moved by a **near-constant amount per request: ≈56 for the small
+CPU prompt and ≈151 for the larger accelerator prompt** — the same order as the
+132-token bill, and proportional to prompt length rather than to measured
+completion length. *Inference, not a documented unit:* that counter is counting
+tokens. On that reading the whole two-branch ramp cost **≈392k tokens, ~39% of one
+hour** — and it was run with the ceiling raised to 100M/hour and restored
+afterwards, so the run itself is not evidence about the 1M limit.
 
 ## Tradeoffs
 

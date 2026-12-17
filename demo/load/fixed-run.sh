@@ -1,7 +1,7 @@
 #!/bin/bash
 # One fixed-duration run against a model, driven from a workstation.
 #
-#   KUBECONFIG=... fixed-run.sh LABEL CONCURRENCY DURATION MAX_TOKENS [URL] [MODEL]
+#   KUBECONFIG=... fixed-run.sh LABEL CONCURRENCY DURATION MAX_TOKENS [URL] [MODEL] [PROMPT]
 #
 #   LABEL        name for the run; results land in $TMPDIR/fixed-load/res-LABEL.tsv
 #   CONCURRENCY  closed-loop workers (each one request at a time)
@@ -9,6 +9,8 @@
 #   MAX_TOKENS   completion cap per request
 #   URL          default: the granite workload service, TLS, in-cluster
 #   MODEL        default: granite-31-8b-maas
+#   PROMPT       default: the SIMPLE question. When URL is Praxis, this is what
+#                picks the branch -- the classifier reads it, not the client.
 #
 # Env: KUBECONFIG (required), OC (default `oc`), NS (default agma-spike),
 #      POD (default loadgen), TMPDIR.
@@ -29,6 +31,7 @@ POD=${POD:-loadgen}
 LABEL=${1:?}; CONC=${2:?}; DUR=${3:?}; MT=${4:?}
 URL=${5:-https://granite-31-8b-maas-kserve-workload-svc.ai-models.svc:8000}
 MODEL=${6:-granite-31-8b-maas}
+PROMPT=${7:-}
 T=${TMPDIR:-/tmp}/fixed-load
 DIR=/tmp/load-$LABEL
 
@@ -41,7 +44,7 @@ $OC -n "$NS" exec -i "$POD" -- /bin/bash -c 'cat > /tmp/fixed-load.sh' \
 
 $OC -n "$NS" exec "$POD" -- /bin/bash -c \
   "rm -rf $DIR; date +%s.%N > /tmp/t0 &&
-   /bin/bash /tmp/fixed-load.sh '$URL' '$MODEL' $CONC $DUR $MT $DIR &&
+   /bin/bash /tmp/fixed-load.sh '$URL' '$MODEL' $CONC $DUR $MT $DIR '$PROMPT' &&
    date +%s.%N > /tmp/t1"
 
 START=$($OC -n "$NS" exec "$POD" -- /bin/cat /tmp/t0 | tr -d '\r')
