@@ -793,32 +793,68 @@ turn the inferences above into measurements, and both come from the model's own
    proves nothing at all — Praxis writes no line for a request it answers
    successfully either, so its silence carries no information).
 
-   **The failing call is now observed, 2026-12-17: a gRPC `UNAVAILABLE` on the
-   `auth-service` hop.** The location was already established by elimination in
-   the Dec 16 record; what the record said it could not do was observe the RPC
-   itself, because Authorino exposed no per-request metric. Reproduced on the
-   *second* attempt of the Dec 16 probe recipe with the gateway and Authorino logs
-   archived off the pod, so the call could be read at last instead of inferred.
-   One request id ties three records together: the gateway's local reply (`500`,
-   23 bytes, 206 ms, `UPSTREAM_HOST: -` -- no upstream ever contacted),
-   Authorino's `"authorized":false, "response":"UNAVAILABLE",
-   "object":{"code":14}` for the same id, and the shim's
-   `gRPC status code is not OK` 4 ms before the give-up. Measured authorization
-   latency, paired per request id across 70 requests:
-   **6.1–41.9 ms healthy, 197.2 ms on the failure** — against the shim's 200 ms
-   `auth-service` deadline. So the auth call eats its whole budget once, the shim
-   fails closed, and no model is contacted. It is not a model warm-up and not the
-   missing upstream timeout.
+   **The failing call is now observed, 2026-12-17, and it is the shim's 200 ms
+   budget expiring.** The location was already established by elimination in the
+   Dec 16 record; what that record said it could not do was observe the RPC
+   itself, because Authorino exposed no per-request metric. A full 20-attempt probe
+   with the gateway and Authorino logs archived off the pod failed 5 of 20, so the
+   call could be read instead of inferred. One request id ties three records
+   together: the gateway's local reply (`500`, 23 bytes, 206 ms, `UPSTREAM_HOST:
+   -` -- no upstream ever contacted), Authorino's `"authorized":false,
+   "response":"UNAVAILABLE", "object":{"code":14}` for the same id, and the shim's
+   `gRPC status code is not OK`.
 
-   **What is still unknown: why the auth call slows to 197 ms.** Idleness alone is
-   not deterministic — that run's attempt 1 followed ~8 minutes of idle and
-   succeeded in 34 ms, attempt 2 followed 105 s and failed; the earlier runs were
-   equally inconsistent (eight consecutive 105 s-gap requests all `200`; a
-   20-request run with 0 failures; a 64-request burst with 0; 5-in-20 on Dec 16,
-   1-in-70 today). The response object does not name which evaluator returned
-   `code 14`, and the 40 AuthConfigs are named `sha256`-style digests whose obvious
-   inputs (host, `host:port`) do not reproduce the names. A cold or half-closed
-   connection inside Authorino after idleness is the candidate, not a finding.
+   **The ordering is the finding.** The shim's error lands **3.7 ms before**
+   Authorino writes its response. So `code 14` is Authorino recording a call the
+   shim had already abandoned at the budget -- *not* an independent report that the
+   auth service was unreachable. Both pods are on one node, so the clocks agree.
+
+   Measured across the whole archived window (172 paired authorizations, one
+   Authorino pod, 07:00–14:00Z):
+
+   | | authorization latency |
+   |---|---|
+   | 161 `OK` | 4.8 min, **7.9 median**, 58.9 p90, 178.5 p99, **192.1 max** |
+   | 11 `UNAVAILABLE` | **192.8–208.2 ms** |
+
+   The ranges do not overlap and the slowest success sits 0.7 ms under the fastest
+   failure: a ceiling, not a random error. So the auth call eats its whole budget
+   on the calls that do not finish in time, the shim fails closed, and no model is
+   contacted. It is not a model warm-up and not the missing upstream timeout.
+
+   **Why the earlier rates disagreed: the path is fast warm and slow cold.** In the
+   probe's window all 26 authorizations rode a single client connection. A
+   six-request burst measured 31.8, 8.2, 14.0, 8.5, 6.6, 7.2 ms; first calls after
+   105 s of quiet measured 33.9–159.0 ms; the five failures were that same post-idle
+   population pushed past 200 ms. Idleness is therefore a penalty of tens to ~160 ms
+   against a 200 ms budget, not a coin flip — and the rate follows the cadence:
+   **11 in 172 (6.4%)** over seven hours, **5 in 20** on the 105 s probe, ~0.15% of
+   a soak. A previous version of this note read "1 in 70" from a partial window;
+   that figure is retired.
+
+   **The hop is resolved, and it is Praxis's outbound call.** The probe pod's IP
+   appears in *zero* gateway lines; each probe attempt appears exactly once, as the
+   Praxis→model request (`X-Forwarded-For` `10.128.0.229`, upstream cluster
+   `qwen25-3b`). The authority reads `praxis-single…:8080` on the successes too,
+   because Praxis forwards the incoming `Host` header -- so the authority was never
+   evidence about the hop.
+
+   **The scheduled check has been absorbing the failure.** `praxis-e2e` (`*/30`)
+   opens with a warm-up call precisely because of this fault; in the archive, six of
+   the eleven `UNAVAILABLE` events fall on `:00`/`:30` boundaries, each the first
+   authorization of its burst and each followed by `OK`s seconds later. The check
+   passes because the failure is spent on the throwaway call.
+
+   **What is still unknown is what goes cold.** The candidate is Authorino's own
+   downstream call — the AuthConfigs call
+   `https://maas-api.redhat-ai-gateway-infra.svc.cluster.local:8443/internal/v1/api-keys/validate`,
+   a plausible place to pay 100+ ms on a cold client. Nothing here measures inside
+   Authorino, the response object does not name which evaluator returned `code 14`,
+   and the 40 AuthConfigs are named `sha256`-style digests whose obvious inputs
+   (host, `host:port`) do not reproduce the names. No `timeout` appears in the
+   AuthPolicy, the AuthConfigs, the gateway's EnvoyFilters or the `maas-api`
+   deployment env either, so the 200 ms is not tunable through any object found.
+   Full evidence: `install/overlays/rhgaudi3s2/evidence/2026-12-17-idle-500-trigger.md`.
 
    **No per-request Authorino counter exists on this build — tested, not assumed.**
    `spec.metrics.deep: true` applies and sets `--deep-metrics-enabled`, and
@@ -996,17 +1032,21 @@ turn the inferences above into measurements, and both come from the model's own
   monotonic (64 beat 32). That inversion is unexplained, not a feature.
 - Memory remains bound to NUMA node 0 while threads span nodes 0–1. The remote-
   memory cost was not removed, only lived with.
-- The idle-500 **emitter and hop are identified** (Kuadrant's WASM shim in the
-  gateway Envoy, failing the `auth-service` RPC to Authorino): ~205 ms against a
-  200 ms budget, and the five failures produced **no** increment in Limitador's
-  per-route `authorized_calls` while all 15 successes did. The 500 **is** what
-  `failureMode: deny` returns — confirmed 2026-12-16 by inducing the outage (6 of
-  6 requests, same 23-byte body, no upstream) — so it is fail-closed working, not
-  a misconfiguration. What is **not** known is the trigger. It
-  reproduces (1 in 13 and 5 in 20 at ~105 s idle, 0 in 14 at 20 s, 0 in 20 on the
-  repeat, 0 in 64 in 16-wide bursts) and it is not the model, not the client's TCP
-  connection, not the `ext_proc` hop, and not worker selection. It is also not
-  deterministic: eight consecutive idle-gap requests in the same run were clean.
+- The idle-500 **emitter and mechanism are identified** (Kuadrant's WASM shim in
+  the gateway Envoy, its `auth-service` RPC to Authorino expiring the 200 ms
+  budget): the archived pair shows successful authorizations topping out at
+  192.1 ms while every failure lands 192.8–208.2 ms, with the shim's error logged
+  3.7 ms before Authorino's `code 14`. The five failures produced **no** increment
+  in Limitador's per-route `authorized_calls` while all successes did. The 500
+  **is** what `failureMode: deny` returns — confirmed 2026-12-16 by inducing the
+  outage (6 of 6 requests, same 23-byte body, no upstream) — so it is fail-closed
+  working, not a misconfiguration. What is **not** known is what goes cold inside
+  the auth path; the cost is measurable though: single-digit milliseconds warm,
+  tens to ~160 ms after ~80–105 s of quiet, occasionally past the budget. The rate
+  follows the cadence — 11 in 172 (6.4%) over a seven-hour archive, 5 in 20 on a
+  105 s probe, ~0.15% of a soak — and the scheduled `praxis-e2e` check has been
+  spending the failure on its own warm-up every 30 minutes. Ruled out: the model,
+  the client's TCP connection, the `ext_proc` hop, and worker selection.
 - Numbers measured from a pod, not through the demo console's Route. Re-measure
   through whatever path the demo actually uses — especially the 0.9 s single
   request, which is the figure the video would show.

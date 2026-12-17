@@ -76,11 +76,15 @@ and the root `README.md` are the ones kept current.
    during an auth outage a caller with **no** credential also gets a 500, not a 401,
    so an alert keyed on 401 is blind to this failure mode. Evidence:
    `overlays/rhgaudi3s2/evidence/2026-12-16-authorino-deny.md`.
-   Rates: **1 in 70** paired authorizations (2026-12-17), **5 in 20** at 105 s
-   gaps (2026-12-16), **1 in 13** at ~105 s (2026-12-14), **0 in 14** at 20 s
-   (2026-12-14), **0 in 20** at 105 s on a repeat of the same probe 35 minutes
-   later with the CronJob running, and **0 in 64** in four 16-wide concurrency
-   bursts — one of them after 28 minutes of quiet, the rest 105 s apart. Real,
+   Rates, which follow the cadence rather than sitting on one number: **11 in 172**
+   paired authorizations (6.4%) across a seven-hour archive of one Authorino pod
+   (2026-12-17), **5 in 20** at 105 s gaps on both 2026-12-16 and 2026-12-17,
+   **1 in 13** at ~105 s (2026-12-14), **0 in 14** at 20 s (2026-12-14), **0 in 20**
+   at 105 s on a repeat of the same probe 35 minutes later with the CronJob
+   running, and **0 in 64** in four 16-wide concurrency bursts — one of them after
+   28 minutes of quiet, the rest 105 s apart. Sustained traffic keeps the auth path
+   warm (single-digit ms), so a soak sees ~0.15%; an idle gap adds a 30–160 ms
+   penalty that lands past the 200 ms budget about one time in five. Real,
    intermittent, last seen `07:20Z` on 2026-12-17, and not reproducible on demand.
    Ruled out rather than assumed: the model (the emitter is before it); stale
    client TCP (all 54 requests in the 75-minute capture, 200s and 500s alike, rode
@@ -91,17 +95,24 @@ and the root `README.md` are the ones kept current.
    — both concurrency and worker selection: 16 requests in flight span the gateway's
    two workers (`server.concurrency: 2`), and a per-worker fault would have failed
    roughly half of each burst. None failed.
-   **The RPC is now observed (2026-12-17), which was the one thing missing.** With
-   the gateway and Authorino logs archived off the pod, the first request after
-   quiet failed on the second attempt of the Dec 16 recipe, and one request id ties
-   the gateway's local 500 to Authorino's `"authorized":false`,
-   `"object":{"code":14}` (gRPC `UNAVAILABLE`) — **197.2 ms** of authorization
-   against the 200 ms `auth-service` deadline, where healthy requests take
-   6.1–41.9 ms. So the auth call expires its budget and the shim fails closed; the
-   natural failure and the induced one (`2026-12-16-authorino-deny.md`) are the same
-   mechanism. **Why** the call occasionally overruns is still unknown — idleness is
-   at most a precondition (the same run's first attempt followed ~8 min of quiet and
-   succeeded in 34 ms) — and per-request Authorino counters turned out **not to be
+   **The RPC is now observed (2026-12-17), which was the one thing missing.** A
+   full 20-attempt probe with the gateway and Authorino logs archived off the pod
+   failed **5 of 20**, and one request id ties the gateway's local 500 to
+   Authorino's `"authorized":false`, `"object":{"code":14}`. The archived pairs
+   separate cleanly: successful authorizations run 4.8–**192.1 ms** (median 7.9)
+   while every failure lands **192.8–208.2 ms**, against the 200 ms `auth-service`
+   deadline. The shim's `gRPC status code is not OK` is logged **3.7 ms before**
+   Authorino's response, so `code 14` records a call the shim had already
+   abandoned — it does not mean the auth service was unreachable. The natural
+   failure and the induced one (`2026-12-16-authorino-deny.md`) are the same
+   mechanism: the budget expires and the shim fails closed. **What** goes cold is
+   still unknown, but the cost is measured — single-digit ms warm, 33.9–159.0 ms
+   after ~80–105 s of quiet — and that idle penalty is what pushes a call past the
+   budget. Idleness alone is still not a trigger: the same run's first attempt
+   followed ~8 min of quiet and succeeded in 34 ms. One operational consequence is
+   now visible in the logs: the scheduled `praxis-e2e` check spends the failure on
+   its own warm-up call every 30 minutes, which is why it keeps passing. Per-request
+   Authorino counters turned out **not to be
    obtainable on this build**: `spec.metrics.deep: true` sets
    `--deep-metrics-enabled` and still exports zero `auth_server_*` series,
    `spec.metrics.port` breaks the operator, and `v1beta2`/`v1beta3` AuthConfigs have

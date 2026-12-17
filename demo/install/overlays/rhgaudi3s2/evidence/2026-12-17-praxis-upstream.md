@@ -452,9 +452,10 @@ revert is not obvious from the error.
 The substitute is the archived pair of logs. Together they answer the question
 the counter was wanted for: the gateway line gives the status, the upstream flags
 and the request id; the Authorino line gives the same request id with the
-authorization outcome. Whether that outcome is `authorized:true` or
-`authorized:false` is the distinction the metric was being built to draw, and it
-is already decisive without the metric -- the one failure captured this way was
-`authorized:false` with `code 14`, which confirms the location the Dec 16 record
-had reached by elimination and supplies the observation it said it lacked. See
-`2026-12-17-idle-500-trigger.md`.
+authorization outcome. Across a seven-hour archive the pair also yielded the rate
+a counter would have measured -- 11 `authorized:false` events against 161 `OK`,
+separated cleanly from the successes (192.8-208.2 ms versus a 192.1 ms maximum) --
+and, with the shim's error arriving 3.7 ms earlier, showed that `code 14` is
+Authorino recording a call abandoned at the 200 ms budget rather than an auth
+service that was down. What it does not give is a series to alert on, which is the
+one thing the counter was for. See `2026-12-17-idle-500-trigger.md`.
