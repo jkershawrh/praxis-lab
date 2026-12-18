@@ -237,6 +237,15 @@ Two things that are still true, and are not small:
   this namespace's alerts to a log sink (`alert-sink`), which was verified firing
   and resolved. A log sink is not a pager — see `STAGING.md`.
 
+## The platform under this bundle is about to move
+
+OpenShift AI **3.6.0** is GA in this cluster's catalog (`stable-3.6`, CSV created
+2026-12-08), and the operator's approval policy is `Automatic` — so moving the
+Subscription channel would start an upgrade with no gate. **[UPGRADE-3.6.md](UPGRADE-3.6.md)**
+is the pre-flight for that: what moves, the eight ways it goes wrong on this
+particular host (the card-surge trap first), the commands, the acceptance gates,
+and why there is no supported rollback.
+
 ## Known gaps
 
 These are why this is a staging starting point, not a finished install. The
