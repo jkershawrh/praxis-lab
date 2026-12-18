@@ -372,8 +372,9 @@ Production notes:
    `classify-shim.agma-spike.svc.cluster.local` from outside `agma-spike`.
 8. Response header is fully-qualified (`publishers/…`), body model is short
    (`qwen25-3b-maas`). Comparing them naively looks like a bug; it is not.
-9. `MAX_TOKENS`/timeouts: Praxis's selector timeout is 2 s
-   (`PRAXIS_SEMANTIC_SELECTOR_TIMEOUT`). Do not set a client timeout below
+9. `MAX_TOKENS`/timeouts: Praxis's selector timeout is 4 s
+   (`PRAXIS_SEMANTIC_SELECTOR_TIMEOUT`, raised from 2 s on 2026-12-18). Do not set
+   a client timeout below
    ~10 s for the CPU branch — it legitimately takes ~1 s tuned (~2–3 s stock,
    and longer under a cold start or contention).
 10. If you change the demo Deployment, take a copy first; the previous agent

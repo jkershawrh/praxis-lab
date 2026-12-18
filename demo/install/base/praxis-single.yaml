@@ -39,16 +39,20 @@ spec:
           env:
             - name: PRAXIS_SEMANTIC_SELECTOR_URL
               value: http://classify-shim:8081/classify
-            # 2 s, against a shim whose warm cost is 0.51-1.01 s over 30 calls
-            # (p50 0.63, p90 0.79). That leaves ~1 s of headroom, and the headroom
-            # is not always enough: one graded SIMPLE row in two consecutive runs
-            # came back from the default model instead, which is what a timeout
-            # looks like from outside. Raising this is the cheap mitigation if a
-            # group sees it often; it was left at 2 s because one observation is
-            # not a distribution. See
+            # 4 s, raised from 2 s on 2026-12-18. The shim's warm cost is
+            # 0.51-1.01 s when idle (p50 0.63, p90 0.79), but that is the cost of
+            # *one* classification; at a 128-wide burst its p95 is 1.97 s, so a 2 s
+            # budget left zero headroom and ~20% of requests fell through to the
+            # default model instead -- 25 selector failures matched exactly by 25
+            # requests the shim never logged. 4 s keeps ~2x the measured burst p95
+            # while staying under the client's patience. The companion fix is the
+            # shim's accept backlog (5 -> 512, shim/app.py); the two together are
+            # what stops the silent fall-through, and only re-measuring at 128
+            # proves it did. See
+            # overlays/rhgaudi3s2/evidence/2026-12-17-hot-tier-scaling.md §3b and
             # overlays/rhgaudi3s2/evidence/2026-12-17-selector-fidelity.md.
             - name: PRAXIS_SEMANTIC_SELECTOR_TIMEOUT
-              value: 2s
+              value: 4s
             # Four labels, four models, one model per tier. As applied 2026-12-17.
             #
             # SIMPLE -> the CPU 3B: cheap, and the only branch where cost beats

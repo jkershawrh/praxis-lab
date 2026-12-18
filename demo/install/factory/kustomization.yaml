@@ -31,7 +31,7 @@ images:
     digest: sha256:5450db6a5aa8de2e2192faf8ab9147cdfac237d9fcf13611d8a0bf502a0fe1c9
   - name: classify-shim
     newName: image-registry.openshift-image-registry.svc:5000/qs-factory/classify-shim
-    digest: sha256:3ae82cfd8bbb9b53f50fcd65032219c7d6495a0b6812d2bb6a7526192d5df9b9
+    digest: sha256:a9e5544ffeb6de6ca6b0ffd6ccf5d54904a90fc6d16a86ce26253ddcf425b3d6
 
 patches:
   - path: remove-demo-only.yaml

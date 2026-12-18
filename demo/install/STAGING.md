@@ -22,7 +22,7 @@ and the root `README.md` are the ones kept current.
 | The environment is installable from git | `oc apply -k demo/install/overlays/rhgaudi3s2`; `oc diff -k` returns empty |
 | The tuned CPU config is version-controlled | `qwen-bind.yaml` + `qwen-limit.yaml`, not just `cpu-tune.sh` |
 | The full serving path is verified after a rebuild | `verify-e2e.sh` 5/5, model id read from the response |
-| The gateway shim image is digest-pinned | `:spike` → `sha256:3ae82cfd…`, rolled and verified |
+| The gateway shim image is digest-pinned | `:spike` → `sha256:a9e5544f…` (backlog fix, 2026-12-18), rolled and verified |
 | Model pods never receive traffic while loading | readiness + startup probes on `/health`, 60 × 10 s |
 | The gateway is probed over HTTP, not TCP | `/ready` on `admin.metrics_address` (`0.0.0.0:9902`); `/healthy` for liveness; admin API stays on loopback |
 | The gateway exposes metrics at all | `/metrics` on 9902 — selector decisions + latency, the only internal signal the demo has |
@@ -787,11 +787,20 @@ lands. Full method, the defects found on the way, and the receipt for every numb
 ~20% of requests silently took the fallback path: 25 selector failures at burst
 start, matched exactly by 25 requests the shim never saw. The classifier is *not*
 the constraint (39–63 classifications/s cold, 3–6× headroom), so replicating it
-would change nothing. The candidate fixes are config-level: raise
-`PRAXIS_SEMANTIC_SELECTOR_TIMEOUT` from 2 s (p95 at 128 is 1.97 s), and raise the
-shim's `request_queue_size` from its inherited 5. Until one lands, **tell the
-group to cap batch concurrency at ~64** — below that, routing was clean in every
-run.
+would change nothing. The fix was config-level and **both halves are now applied**
+(2026-12-18): `PRAXIS_SEMANTIC_SELECTOR_TIMEOUT` 2 s → **4 s** (p95 at 128 was
+1.97 s, so 2 s left zero headroom), and the shim's accept backlog
+`request_queue_size` 5 → **512** (`LISTEN 0 5` → `LISTEN 0 512`, verified in the
+pod; new digest `sha256:a9e5544f…` in both tenants).
+
+**But this is applied, not yet re-measured.** The 5/5 e2e assertion passed and the
+shim classifies, which proves the change did not break routing; it does not prove
+the 128-wide fall-through is gone. **Until the 128-wide burst is re-run and the
+25/25 failure count stays at zero, keep telling the group to cap batch concurrency
+at ~64** — below that, routing was clean in every run. That re-run is the next
+verification task, not a formality: the two fixes are exactly the kind of change
+that looks right and moves the failure elsewhere. Record, incl. the digest and
+rollback: `overlays/rhgaudi3s2/evidence/2026-12-18-selector-burst-fixes.md`.
 
 **3. ~~Add the vision model.~~ Done 2026-12-18 in its own window.**
 `models-qwen3-vl-8b.yaml` is applied and Ready; `maas-trlp-qwen3-vl-8b-maas`

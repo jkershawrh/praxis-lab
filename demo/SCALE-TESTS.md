@@ -670,7 +670,8 @@ the rest are things worth trying, not a record of improvements.
 |---|---|---|---|
 | `PRAXIS_SEMANTIC_SELECTOR_MAP` | `SIMPLE=…qwen…,else=…granite…` | Which pool a label goes to; a config change, not a rebuild | A wrong map silently sends everything to one pool |
 | `PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL` | granite | Where an unavailable classifier lands (degrades *up*) | Costs accelerator capacity when the shim is down |
-| `PRAXIS_SEMANTIC_SELECTOR_TIMEOUT` | 2 s | How long Praxis waits for a label | Lower = more fallbacks under classifier load |
+| `PRAXIS_SEMANTIC_SELECTOR_TIMEOUT` | **4 s** (was 2 s until 2026-12-18) | How long Praxis waits for a label | Lower = more fallbacks under classifier load; 2 s left zero headroom against p95 1.97 s at 128 concurrent |
+| Shim accept backlog (`SHIM_BACKLOG`, `request_queue_size`) | **512** (was 5) | Kernel queue depth before a burst's connections are dropped | Too large just delays the drop; 5 was the observed cause of 25 burst requests the shim never saw |
 | `runtime.threads` (Praxis) | 2 (default) | Proxy worker threads | Not the current limit; measure after fixing the CPU pool |
 | Praxis CPU request/limit | 100m / 2 | Burst room for TLS + proxy | Scheduler pressure on a 98%-committed node |
 | Shim replicas / CPU limit | 1 / 500m | Classification throughput | ~10–14× headroom vs the *tuned* CPU pool; ~30–60× vs the untuned one |

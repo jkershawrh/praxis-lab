@@ -206,9 +206,22 @@ class Handler(BaseHTTPRequestHandler):
         return
 
 
+class Server(ThreadingHTTPServer):
+    """ThreadingHTTPServer with a listen backlog sized for a burst.
+
+    The inherited `request_queue_size` is 5 (`socketserver.TCPServer`), which is
+    objectively wrong for this traffic: at 128 concurrent the kernel drops
+    connections before the handler sees them. Measured 2026-12-17 as `LISTEN 0 5`
+    and 25 requests the shim never logged. 512 lets the kernel hold the burst and
+    the per-connection threads drain it. Override with `SHIM_BACKLOG`.
+    """
+
+    request_queue_size = int(os.environ.get("SHIM_BACKLOG", "512"))
+
+
 def main():
     host, _, port = LISTEN.rpartition(":")
-    server = ThreadingHTTPServer((host or "0.0.0.0", int(port)), Handler)
+    server = Server((host or "0.0.0.0", int(port)), Handler)
     log.info("listening on %s -> llm-d-sc %s", LISTEN, TARGET)
     server.serve_forever()
 
