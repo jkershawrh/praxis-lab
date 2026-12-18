@@ -59,18 +59,21 @@ one env value per tenant — and both trees are back to **0 changed lines**.
 - `qs-factory`: no e2e CronJob in that namespace, so a direct `/classify` call
   through its shim was used — `http=200`, `label=MEDIUM, score=0.999`.
 
-## 3. What was NOT verified
+## 3. What was NOT verified here — and is now, elsewhere
 
-**The 128-wide burst has not been re-run.** Until it is, the 25/25 failure count
-from §3b stands as the last measurement, and the standing guidance to the group
-is unchanged:
+At the time of this record the 128-wide burst had not been re-run, so the 25/25
+failure count from §3b stood as the last measurement and this file said: *cap
+batch concurrency at ~64 until the 128-wide re-run shows zero fall-through.*
 
-> cap batch concurrency at ~64 until the 128-wide re-run shows zero fall-through.
+**That re-run happened later the same day: four consecutive 128-wide cache-cold
+bursts on two harnesses, 512/512 requests to the 14B, 0 fall-through, 0 selector
+failures, p95 6.6–6.9 s (lower than the 7.93 s measured with the defect).** The cap
+is lifted; the limits that remain are about long requests and sizes above 128, not
+about this fix. See `2026-12-18-burst-128-rerun.md`.
 
-The two fixes are exactly the kind of change that can look right and move the
-failure elsewhere (for example: connections now queue instead of dropping, so
-the new symptom would be *latency*, not fall-through). Re-run the burst and count
-both.
+The concern recorded here — that a bigger backlog would turn dropped connections
+into queued latency rather than removing the defect — was the thing to check, and
+it did not happen.
 
 ## 4. Rollback
 

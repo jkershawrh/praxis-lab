@@ -597,10 +597,13 @@ Measured 2026-12-17 on `agma-spike/classify-shim` poked directly, bypassing
 Praxis; full method and caveats in
 `install/overlays/rhgaudi3s2/evidence/2026-12-17-hot-tier-scaling.md` §4a. The
 conclusion — **neither the shim nor llm-d-sc is the bottleneck** — survives, with
-39–63 classifications/s instead of 130–200. Two consequences worth stating: a
-128-wide burst needs ~2 s of classifier time against a **2 s** selector timeout,
-so p95 lands exactly on the timeout; and replicating `llm-d-sc` would buy nothing
-at these rates.
+39–63 classifications/s instead of 130–200. A 128-wide burst needs ~2 s of
+classifier time, which sat exactly on the old **2 s** selector timeout and is why
+the timeout is now **4 s**; with that and the shim's 512-deep accept backlog, the
+128-wide burst was re-run clean (512/512 labelled, 0 fall-through, four runs,
+two harnesses) — see
+`install/overlays/rhgaudi3s2/evidence/2026-12-18-burst-128-rerun.md`. Replicating
+`llm-d-sc` would still buy nothing at these rates.
 
 ### 5. The gateway is not throughput-limited — it is the reliability limit
 

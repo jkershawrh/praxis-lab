@@ -783,24 +783,34 @@ At 128 it also halves p50 (10.76 → 5.59 s). Single-card throughput plateaus at
 lands. Full method, the defects found on the way, and the receipt for every number:
 `overlays/rhgaudi3s2/evidence/2026-12-17-hot-tier-scaling.md`.
 
-**The caveat that came with it, and it is not about cards.** At 128 concurrent
-~20% of requests silently took the fallback path: 25 selector failures at burst
-start, matched exactly by 25 requests the shim never saw. The classifier is *not*
-the constraint (39–63 classifications/s cold, 3–6× headroom), so replicating it
-would change nothing. The fix was config-level and **both halves are now applied**
-(2026-12-18): `PRAXIS_SEMANTIC_SELECTOR_TIMEOUT` 2 s → **4 s** (p95 at 128 was
-1.97 s, so 2 s left zero headroom), and the shim's accept backlog
-`request_queue_size` 5 → **512** (`LISTEN 0 5` → `LISTEN 0 512`, verified in the
-pod; new digest `sha256:a9e5544f…` in both tenants).
+**The caveat that came with it, and how it was closed.** At 128 concurrent ~20%
+of requests silently took the fallback path: 25 selector failures at burst start,
+matched exactly by 25 requests the shim never saw. The classifier was *not* the
+constraint (39–63 classifications/s cold, 3–6× headroom), so replicating it would
+have changed nothing. Both config fixes went in on 2026-12-18:
+`PRAXIS_SEMANTIC_SELECTOR_TIMEOUT` 2 s → **4 s** (p95 at 128 was 1.97 s, so 2 s
+left zero headroom) and the shim's accept backlog `request_queue_size` 5 → **512**
+(`LISTEN 0 5` → `LISTEN 0 512`, new digest `sha256:a9e5544f…`, both tenants).
 
-**But this is applied, not yet re-measured.** The 5/5 e2e assertion passed and the
-shim classifies, which proves the change did not break routing; it does not prove
-the 128-wide fall-through is gone. **Until the 128-wide burst is re-run and the
-25/25 failure count stays at zero, keep telling the group to cap batch concurrency
-at ~64** — below that, routing was clean in every run. That re-run is the next
-verification task, not a formality: the two fixes are exactly the kind of change
-that looks right and moves the failure elsewhere. Record, incl. the digest and
-rollback: `overlays/rhgaudi3s2/evidence/2026-12-18-selector-burst-fixes.md`.
+**And then it was re-measured, which is the part that counts.** Four consecutive
+128-wide cache-cold bursts through `svc/praxis-single`, on two independent
+harnesses (one thread pool, and the repo's own `probe.sh`): **512/512 requests
+routed to the 14B, 0 fell through to `else`, 0 selector failures**, with the
+shim's log count exactly *wave + warm-ups* in every window. p95 is **6.6–6.9 s**,
+*below* the 7.93 s of the run that carried the defect — so the dropped connections
+did not merely become queued latency. Against the most favourable pre-fix rate
+(1.6%), 0/512 has probability ~0.03%; against the 20% that motivated the fix,
+~1e-50.
+
+**So the ~64 concurrency cap is lifted.** It was a correctness cap against silent
+fall-through; at 128 concurrent the remaining cost is latency (~5.7 s p50, ~6.9 s
+p95), so treat 128 as a latency preference and set client timeouts ≥30 s. Two
+limits still apply: this proves the *short-request* shape (99–128 completion
+tokens) in `agma-spike`, not full-length requests — the engine is still capped at
+`--max-num-seqs=32`, so 128 full-length requests queue by design. Method, all
+four runs and the residual limits:
+`overlays/rhgaudi3s2/evidence/2026-12-18-burst-128-rerun.md`; the config change
+and its rollback: `overlays/rhgaudi3s2/evidence/2026-12-18-selector-burst-fixes.md`.
 
 **3. ~~Add the vision model.~~ Done 2026-12-18 in its own window.**
 `models-qwen3-vl-8b.yaml` is applied and Ready; `maas-trlp-qwen3-vl-8b-maas`
