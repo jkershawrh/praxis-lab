@@ -280,14 +280,17 @@ immediately:
 - Gateway and shim changes are cheap (sub-second restarts) and can be applied
   freely.
 
-**The accelerator model cannot roll at all.** With two replicas it surges to
-three pods (`maxSurge: 25%`) against **zero free cards**, so a template change
-leaves both old and new pods `Pending` until pods are deleted — which is the
-downtime, not a rolling update. Measured 2026-12-16: **~6.5 minutes with no
-`granite` path** (16:06:03 → 16:12:43), harmless only because the CronJob was
-suspended. The `LLMInferenceService` CRD exposes no `strategy` field, so the
-delete-the-pods dance is the only supported path. Raw record:
-`overlays/rhgaudi3s2/evidence/2026-12-16-accelerator-scaling.md`.
+**An accelerator model on two replicas cannot roll when the cards are all
+spent.** It surges to three pods (`maxSurge: 25%`) against **zero free cards**,
+so a template change leaves both old and new pods `Pending` until pods are
+deleted — which is downtime, not a rolling update. Measured 2026-12-16:
+**~6.5 minutes with no `granite` path** (16:06:03 → 16:12:43), harmless only
+because the CronJob was suspended. The `LLMInferenceService` CRD exposes no
+`strategy` field, so the delete-the-pods dance is the only supported path.
+**As of 2026-12-17 this trap is dormant, not fixed:** three cards are free, so
+the surge pod schedules (the 14B went 1 → 2 replicas today without touching a
+pod by hand) — but a fourth model, or a third replica, closes the window again.
+Raw record: `overlays/rhgaudi3s2/evidence/2026-12-16-accelerator-scaling.md`.
 
 ## Quota policy (staging testers)
 
@@ -329,12 +332,12 @@ its duration, and a 429 still means something specific:
 |---|---|---|---|
 | `qwen25-3b-maas` (CPU) | 8 CPU, 24Gi | 48 CPU, 32Gi | The 8-core request used to be what blocked a second replica; as of the cleanup below there are ~50 cores free, so it fits |
 | `granite-31-8b-cpu-maas` (CPU) | 8 CPU, 44Gi | 32 CPU, 52Gi | Added 2026-12-17. Requests the same 8 cores as the 3B, so it is a like-for-like swap for the SIMPLE branch, not new load |
-| `granite-31-8b-maas` | 1 CPU, 32Gi, 1 accelerator (overlay; base declares 4 CPU) | 16 CPU, 64Gi, 1 accelerator | 8 cards allocatable on this node, **3 free** as of the end of 2026-12-17 (see below); this pair holds 2. A second replica of *this* model was only schedulable because the overlay's CPU *request* drops to 1; the node is no longer 98% requested, so that is no longer the binding constraint |
+| `granite-31-8b-maas` | 1 CPU, 32Gi, 1 accelerator (overlay; base declares 4 CPU) | 16 CPU, 64Gi, 1 accelerator | 8 cards allocatable on this node, **3 free** as of the end of 2026-12-17 (see below); this model holds **1** now — its second replica moved to the 14B (below). A second replica of *this* model was only schedulable because the overlay's CPU *request* drops to 1; the node is no longer 98% requested, so that is no longer the binding constraint |
 | `qwen3-coder-30b-a3b-maas` | 4 CPU, 64Gi, 1 accelerator | 32 CPU, 128Gi, 1 accelerator | Added 2026-12-17, took the sixth card that day. 61 GB of weights on a 120Gi claim in `ai-models`; `--max-model-len=16384 --max-num-seqs=8` (raised from 2 the same day, see below) |
-| `qwen3-14b-maas` | 2 CPU, 32Gi, 1 accelerator | 16 CPU, 64Gi, 1 accelerator | Added 2026-12-17 at **no net cost**: it replaces the unregistered `qwen3-14b` InferenceService on the same claim, so one card in and one card out |
+| `qwen3-14b-maas` | 2 CPU, 32Gi, **2 accelerators** | 16 CPU, 64Gi, 1 accelerator | Added 2026-12-17 at **no net cost**: it replaced the unregistered `qwen3-14b` InferenceService on the same claim, so one card in and one card out. The **second** replica was added the same day out of the fallback's spare card, so the totals did not change — see `overlays/rhgaudi3s2/evidence/2026-12-17-hot-tier-scaling.md` |
 | `qwen3-30b-thinking-maas` | 4 CPU, 64Gi, 1 accelerator | 32 CPU, 128Gi, 1 accelerator | Added 2026-12-17, held the seventh card (now the fifth in use, after the cleanup below). Same 30B MoE shape as the coder but 57 GB of *different* weights and `--max-model-len=32768 --max-num-seqs=4`. **The only model here above 16k context** |
 | `praxis-single` | 100m, 128Mi | 2 CPU, 512Mi | Measured ~10 millicores at 128 concurrent |
-| `classify-shim` | 50m, 128Mi | 500m, 256Mi | ~130–200 rps capacity, ~10–14× the tuned CPU pool |
+| `classify-shim` | 50m, 128Mi | 500m, 256Mi | ~130–200 rps of its *own* overhead with the classifier cache warm; **39–63 classifications/s cold-cache**, which is the honest capacity. The 0.5-CPU limit is not the constraint — see `overlays/rhgaudi3s2/evidence/2026-12-17-hot-tier-scaling.md` §4a |
 
 A node that cannot spare 8 CPU requests, or a second accelerator card, cannot
 hold a second replica of the corresponding model. That is a placement fact, not
@@ -373,8 +376,10 @@ are in `~/rhgaudi-gaudi-captures/leftovers-2026-12-17/`; no PVC was touched.
 
 That took the node from **7 of 8 cards held to 5 of 8, 3 free**, and gave back
 ~32 CPU requests. The remaining card holders are the four Gaudi models only:
-granite ×2, 14B, thinking, coder. (`qwen3-14b-predictor` is still present at 0
-replicas as the rollback path and holds nothing.)
+granite ×1, 14B ×2, thinking, coder — five cards, same total as before the
+14B's second replica, because that replica took the card the fallback gave up.
+(`qwen3-14b-predictor` is still present at 0 replicas as the rollback path and
+holds nothing.)
 
 **5 of 8 held, 3 free** at the end of 2026-12-17. Two free cards is the
 comfortable floor: a Gaudi rollout needs one spare to bring the new pod up before
@@ -478,9 +483,9 @@ those six:
 | registered model | params | runs on | added | for |
 |---|---|---|---|---|
 | `ai-models/qwen25-3b-maas` | 3B | CPU, `vllm-cpu` | original | the SIMPLE branch; fastest thing here |
-| `ai-models/granite-31-8b-maas` | 8B | 2 × Gaudi | original | the default for MEDIUM and up |
+| `ai-models/granite-31-8b-maas` | 8B | 1 × Gaudi (was 2 until 2026-12-17) | original | `else`: the degraded path, and the fallback for a classifier timeout |
 | `ai-models/granite-31-8b-cpu-maas` | 8B | CPU, `vllm-cpu` | 2026-12-17 | an 8B without spending a card; slow |
-| `ai-models/qwen3-14b-maas` | 14B dense | 1 × Gaudi | 2026-12-17 | fast general model, non-thinking |
+| `ai-models/qwen3-14b-maas` | 14B dense | 2 × Gaudi (1 until 2026-12-17) | 2026-12-17 | fast general model, non-thinking; carries MEDIUM and COMPLEX, so it got the card the fallback gave up |
 | `ai-models/qwen3-30b-thinking-maas` | 30B MoE / 3B active | 1 × Gaudi | 2026-12-17 | explicit reasoning; **32k context** |
 | `ai-models/qwen3-coder-30b-a3b-maas` | 30B MoE / 3B active | 1 × Gaudi | 2026-12-17 | code |
 
@@ -726,7 +731,8 @@ at the claim **root**, not one directory down.
 
 ## What is left, in order
 
-Four things, and the first one is a single command.
+**Two things are left; items 1 and 2 are closed and kept because the reasoning is
+the record.**
 
 **1. ~~Re-apply `qs-factory` so its map matches `agma-spike`.~~ Done 2026-12-17.**
 It rendered the same `base/` but was applied separately and had been one revision
@@ -734,29 +740,34 @@ behind; `oc apply -k demo/install/factory` brought it level, `oc diff -k` on tha
 tree is now clean (0 changed lines), and both tenants report the five-entry map.
 Verified end to end in `qs-factory` itself, not just in the demo tenant.
 
-**2. ~~Decide the REASONING tier.~~ Decided and applied 2026-12-17: REASONING
-→ `qwen3-30b-thinking-maas`.** Canary green 5/5 with that row, matrix re-run
-below. This closes the routing half of the question and leaves the **card** half
-sharper than it was:
+**2. ~~Decide where the fallback's second card goes.~~ Done and applied
+2026-12-17: `granite-31-8b-maas` 2 → 1 replica, `qwen3-14b-maas` 1 → 2.** Cards
+did not move: **5 of 8 held, 3 free**, because the 14B took the card the fallback
+gave up. CPU requests +1 core, memory net zero.
 
-- The granite pair still holds **two** cards.
-- Its only *tier* was REASONING, which it no longer has. `else` now carries only
-  `PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL`, which fires when the classifier is
-  unreachable or slower than its 2 s budget — measured at a low but nonzero rate:
-  one SIMPLE row out of six across two consecutive graded runs, and 0 out of 30
-  in a dedicated probe
-  (`overlays/rhgaudi3s2/evidence/2026-12-17-selector-fidelity.md`).
-  So this is a trickle, not zero, and it is a cost question rather than a
-  correctness one.
-- So two cards are currently paid for a fallback that is expected to receive
-  approximately no traffic in normal operation.
+The measured difference, cache-cold, unique prompt per request, one script against
+two settled deployments:
 
-The choice is now: **drop the granite pair to one replica** (frees one card,
-fallback still served, and a single replica is enough for a degraded path), or
-**keep both** (fallback survives losing one pod mid-test, at the cost of a card
-nobody uses). Two replicas were justified while REASONING lived there; that
-justification is gone. This is a cluster change and is therefore left
-unexecuted — say the word and it is `--replicas=1` plus the overlay edit.
+| in flight | 1 replica | 2 replicas | gain |
+|---|---|---|---|
+| 32 | 909.5 tok/s · 4.50 s | 1155.0 tok/s · 3.55 s | 1.27× |
+| 64 | 1041.1 tok/s · 7.87 s | 1232.1 tok/s · 6.65 s | 1.18× |
+| 128 | 1112.8 tok/s · 14.72 s | **2047.0 tok/s** · 8.00 s | **1.84×** |
+
+At 128 it also halves p50 (10.76 → 5.59 s). Single-card throughput plateaus at
+~1.1k tok/s, so the second card is worth having exactly where a group's batch work
+lands. Full method, the defects found on the way, and the receipt for every number:
+`overlays/rhgaudi3s2/evidence/2026-12-17-hot-tier-scaling.md`.
+
+**The caveat that came with it, and it is not about cards.** At 128 concurrent
+~20% of requests silently took the fallback path: 25 selector failures at burst
+start, matched exactly by 25 requests the shim never saw. The classifier is *not*
+the constraint (39–63 classifications/s cold, 3–6× headroom), so replicating it
+would change nothing. The candidate fixes are config-level: raise
+`PRAXIS_SEMANTIC_SELECTOR_TIMEOUT` from 2 s (p95 at 128 is 1.97 s), and raise the
+shim's `request_queue_size` from its inherited 5. Until one lands, **tell the
+group to cap batch concurrency at ~64** — below that, routing was clean in every
+run.
 
 **3. The vision model, in its own window.** `overlays/rhgaudi3s2/
 models-qwen3-vl-8b.yaml` is reviewed and unapplied. Its five activation steps are

@@ -31,7 +31,12 @@ spec:
   model:
     name: qwen3-14b-maas
     uri: pvc://qwen3-14b-model
-  replicas: 1
+  # Two replicas: this is the only tier with real traffic (MEDIUM and COMPLEX),
+  # and the second card came from the granite fallback rather than from the
+  # free pool. Both replicas mount the same NFS-backed ReadWriteOnce claim,
+  # which is fine on this single node. See the `--max-num-seqs` note above and
+  # evidence/2026-12-17-hot-tier-scaling.md for the measured difference.
+  replicas: 2
   router:
     gateway:
       refs:
@@ -53,8 +58,16 @@ spec:
           # layers / 8 KV heads), but 16 sequences of 16384 tokens can only ever
           # hold 262,144 of them, so half the pool the card paid for was dead.
           # 536,960 / 16384 = 32.7: 32 is the pool capacity, not a guess, and it
-          # costs nothing but the restart. A second card would add KV this cap
-          # cannot address -- which is why the card stayed free.
+          # costs nothing but the restart. A second card would add KV *this cap*
+          # cannot address, which is why raising the cap -- not adding a card --
+          # was the fix for this card's wasted pool.
+          #
+          # `replicas: 2` below is not a contradiction of that. It does not try
+          # to reach more KV from one engine; it runs a second engine on a second
+          # card, with its own 32 slots and its own 536,960-token pool. The card
+          # came from the granite fallback, which no longer takes router traffic,
+          # so accelerator cost is net zero -- measured before and after in
+          # evidence/2026-12-17-hot-tier-scaling.md.
           - --max-num-seqs=32
           - --chat-template=/mnt/models/chat_template_nothink.jinja
           - --enable-force-include-usage

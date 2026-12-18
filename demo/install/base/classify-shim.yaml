@@ -1,6 +1,14 @@
 # The classifier. Praxis calls it, it calls the llm-d semantic cache, and it
 # answers with a label. Deliberately trivial: 500m/256Mi of capacity answers
-# ~130-200 rps, which is ~50x the CPU pool (see ../SCALE-TESTS.md).
+# ~130-200 rps of its *own* overhead, which is ~50x the CPU pool (see
+# ../SCALE-TESTS.md).
+#
+# That 130-200 rps is not classification throughput. A real classification costs
+# 0.56-0.94 s and cold-cache capacity is 39-63/s, measured 2026-12-17 — see
+# overlays/rhgaudi3s2/evidence/2026-12-17-hot-tier-scaling.md §4a. The difference
+# is the classifier's exact-match cache: repeat a prompt and it answers instantly.
+# Benchmarking anything here with a repeated prompt measures the cache, not the
+# service.
 #
 # `LLM_D_SC_TARGET` points at the classifier service in `ai-models`, which this
 # bundle does not deploy — it comes with the llm-d install. That endpoint is a

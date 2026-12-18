@@ -1,22 +1,43 @@
-# A second replica of the accelerator model, because this node turned out to
-# have a spare card. Measured: 27-31 rps at one replica (saturated from 16
-# concurrent upward) against ~41 rps at two. See
-# evidence/2026-12-16-accelerator-scaling.md.
+# The accelerator fallback runs ONE replica, and its CPU request is 1 rather
+# than the base's 4. Both numbers changed meaning on 2026-12-17, so read this
+# before copying it to another host.
 #
-# The CPU request drop buys headroom, not permission. This node is 98%
-# committed on CPU requests (284200m of 287500m) while actually using ~30% of
-# its cores. A second replica at the base's `requests.cpu: 4` would fit by
-# roughly 300m — technically schedulable, and one unrelated pod landing on the
-# node would make it Pending for good. At `requests.cpu: 1` it has ~3.3 cores
-# of headroom, and measured usage under a 128-concurrent burst was 1.0-3.0
-# cores per pod. The 16-CPU limit is unchanged.
+# WHY ONE AND NOT TWO
 #
-# This is a packing decision for this host, so it lives in the overlay:
-# `base/` keeps replicas: 1 and requests.cpu: "4", which is what a host you
-# have not measured should get.
+# This model was the `else` branch and, before REASONING got a tier of its own,
+# it took real traffic. It no longer does: `else` fires only when the classifier
+# is unreachable or slower than its 2 s budget, which is a trickle on both
+# tenants. A measured pair does not rescue that case anyway -- if the classifier
+# dies, all traffic lands here, and 60 tok/s (two replicas) is not meaningfully
+# better than 30 (one) against a node full of users. So the second card went to
+# the tier that does take traffic: `qwen3-14b-maas` now runs two replicas, and
+# the pair/two-card figures in evidence/2026-12-16-accelerator-scaling.md are a
+# record of the configuration this replaced.
+#
+# WHAT ONE REPLICA COSTS
+#
+# No surge capacity on the degraded path, and a ~60 s window during this
+# Deployment's own rollout in which the fallback does not exist at all. That is
+# the trade: the degraded path is made more degraded so the normal path is
+# faster. If a group ever reports classifier outages as a real cost, scale this
+# back to 2 first -- it is one number, and it is measured in
+# evidence/2026-12-17-hot-tier-scaling.md.
+#
+# WHY requests.cpu: 1
+#
+# Measured rather than packed: 1.0-3.0 cores per pod under a 128-concurrent
+# burst, and this pod is now fallback-only. The 16-CPU limit is unchanged, so a
+# burst still gets the cores; the request is just honest about the floor. The
+# original reason for this number -- fitting a second replica on a node that was
+# 98% committed on requests -- no longer applies (that node is now ~50 cores
+# under, after the cleanup), so the value is kept on merit.
+#
+# This is a packing decision for this host, so it lives in the overlay: `base/`
+# keeps replicas: 1 and requests.cpu: "4", which is what a host you have not
+# measured should get.
 - op: replace
   path: /spec/replicas
-  value: 2
+  value: 1
 - op: replace
   path: /spec/template/containers/0/resources/requests/cpu
   value: "1"

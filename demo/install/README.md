@@ -46,11 +46,12 @@ factory/                  a tenant for the quickstart factory, not the demo;
 overlays/rhgaudi3s2/      facts about this machine, and nothing else
   qwen-bind.yaml            VLLM_CPU_OMP_THREADS_BIND=0-47
   qwen-limit.yaml           CPU limit 32 -> 48
-  granite-scale.yaml        replicas 1 -> 2, model CPU request 4 -> 1
+  granite-scale.yaml        fallback stays at 1 replica, model CPU request 4 -> 1
+                            (the second replica moved to the 14B on 2026-12-17)
   gateway-capacity.yaml     gateway replicas/HPA for the load this host takes
   podlog-archiver.yaml      keeps pod logs after a pod dies; evidence depends on it
   models-cpu-8b.yaml        granite-31-8b-cpu-maas        (CPU, no accelerator)
-  models-qwen3-14b.yaml     qwen3-14b-maas                (1 card; MEDIUM + COMPLEX)
+  models-qwen3-14b.yaml     qwen3-14b-maas                (2 cards; MEDIUM + COMPLEX)
   models-qwen3-30b-thinking.yaml  qwen3-30b-thinking-maas (1 card; REASONING)
   models-qwen3-coder.yaml   qwen3-coder-30b-a3b-maas     (1 card; gateway-only)
   models-access.yaml        MaaSModelRef + subscription entries for the four above

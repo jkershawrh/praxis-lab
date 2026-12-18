@@ -569,7 +569,10 @@ config does not set it) is adequate here. Raising it is not the first thing to
 try. The ~41 rps sustained figure above is raw-endpoint. The full Praxis path
 **was** then measured under sustained load at two replicas on 2026-12-17 ("Step
 ramp"): **39.0 rps @64 concurrent**, against 40.75 raw-endpoint at the same level,
-so the proxy plus classifier cost ~4% of throughput. One run each.
+so the proxy plus classifier cost ~4% of throughput. One run each. Those numbers
+belong to the two-replica `granite-31-8b-maas`, which no longer exists — the
+proxy/classifier overhead measurement still holds, the model underneath it
+changed.
 
 ### 4. The shim and llm-d-sc are not the bottleneck
 
@@ -577,6 +580,27 @@ Shim alone at 64 concurrent: **0.15 s mean, 0.40 s p95, ~130–200 rps** — 3�
 accelerator's sustained rate and 10–14× the tuned CPU pool (30–60× the untuned
 one, which is where the old "~50×" came from). Its 0.5-CPU limit is ample. llm-d-sc is likewise not exercised (see the
 batch-sensitivity caveat below, which is a correctness issue, not throughput).
+
+**Scope that figure before quoting it.** 0.15 s mean is the shim's *own* overhead,
+which is what you measure when repeated prompts let the classifier answer from
+`LLM_D_SC_CACHE=exact`. With a UUID in every prompt so nothing can be cached, one
+classification costs **0.56–0.94 s** and cold-cache capacity is:
+
+| concurrent | wall | throughput | p95 |
+|---|---|---|---|
+| 16 | 0.41 s | 39.0/s | — |
+| 32 | 0.72 s | 44.4/s | 0.70 s |
+| 64 | 1.62 s | 39.5/s | 1.61 s |
+| 128 | 2.03 s | 63.2/s | 1.97 s |
+
+Measured 2026-12-17 on `agma-spike/classify-shim` poked directly, bypassing
+Praxis; full method and caveats in
+`install/overlays/rhgaudi3s2/evidence/2026-12-17-hot-tier-scaling.md` §4a. The
+conclusion — **neither the shim nor llm-d-sc is the bottleneck** — survives, with
+39–63 classifications/s instead of 130–200. Two consequences worth stating: a
+128-wide burst needs ~2 s of classifier time against a **2 s** selector timeout,
+so p95 lands exactly on the timeout; and replicating `llm-d-sc` would buy nothing
+at these rates.
 
 ### 5. The gateway is not throughput-limited — it is the reliability limit
 
@@ -634,7 +658,7 @@ day.
 | Four labels → two models (as benchmarked) | One cheap tier, one capable tier; `MEDIUM`/`COMPLEX`/`REASONING` share capacity | No differentiation inside the accelerator tier. **Superseded on `rhgaudi3s2`:** a five-entry map now runs distinct models per tier — the numbers in this file were measured on the two-model shape and are not a measurement of the five-tier one |
 | `--max-num-seqs=16` | Bounded memory; predictable batch | Caps concurrency *per replica*; CPU throughput *drops* past it and the accelerator plateaus at 27–31 rps per replica, flat from 16 to 128 concurrent |
 | Classifier on CPU, cheap | No accelerator for routing; ~0.15 s per call | Near a decision boundary the label is batch-sensitive (34/26 pool split, below) |
-| Two accelerator replicas, one of everything else | Uses the spare card: 27–31 → ~41 rps sustained (~1.4×), additive and uncontended | Both replicas share one node and one failure domain, no PDB; a template change deadlocks the rollout; the pod's CPU request drops 4 → 1 to fit, which is below its measured 1–3 cores of use |
+| Two accelerator replicas, one of everything else | Uses the spare card: 27–31 → ~41 rps sustained (~1.4×), additive and uncontended | Both replicas share one node and one failure domain, no PDB; a template change deadlocks the rollout when no card is free; the pod's CPU request drops 4 → 1 to fit, which is below its measured 1–3 cores of use. **Point in time:** this was the `granite-31-8b-maas` pair, which is now one replica; its second card went to `qwen3-14b-maas`, the tier that takes traffic (`install/overlays/rhgaudi3s2/evidence/2026-12-17-hot-tier-scaling.md`) |
 | Exact-match classifier cache | Repeated prompts are free and perfectly stable | A load test with repeated prompts measures the cache; numerically identical prompts can hide routing bugs |
 
 ## Levers

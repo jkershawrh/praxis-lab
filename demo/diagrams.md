@@ -288,9 +288,11 @@ sequenceDiagram
 
 `[M]` Two consequences that are visible only here: a fresh replica restarts
 once (modelcar race) and takes ~5 min to be Ready, and a **template** change
-cannot roll at all — with two replicas and zero free cards, `maxSurge: 25%`
-creates a third pod that can never schedule, so the update is an outage
-(~6.5 min measured), not a rolling update.
+used to be unable to roll at all — with two replicas and zero free cards,
+`maxSurge: 25%` creates a third pod that can never schedule, so the update was an
+outage (~6.5 min measured), not a rolling update. **That condition is gone since
+2026-12-17:** three accelerator cards are free, so the surge pod schedules and
+the rollout rolls. The trap returns the moment the free cards are spent.
 
 ### 1.8 The reconciler: why editing the wrong object is a trap
 
@@ -340,9 +342,13 @@ flowchart LR
     S --> K3["cgroup CPU limit can throttle<br/>independently of requests [M]"]
 ```
 
-`[M]` This node is at **284200m of 287500m** CPU requests (98%) while using
-~30% of its cores, and **8 of 8** cards are held. That single sentence explains
-why a 4-CPU second replica would have been fragile and why a 1-CPU one fits.
+`[M]` When this was written the node was at **284200m of 287500m** CPU requests
+(98%) while using ~30% of its cores, and **8 of 8** cards were held. That single
+sentence explained why a 4-CPU second replica would have been fragile and why a
+1-CPU one fit. **Both numbers have since moved:** after the 2026-12-17 cleanup
+the node is ~237 cores requested of 287 (≈50 free) and **5 of 8** cards are
+held, so the packing argument no longer binds — the binding constraint is now
+the card count alone.
 
 ### 1.10 Scheduled verification and alert delivery
 
@@ -398,7 +404,9 @@ flowchart TB
     subgraph AIM["ai-models - model platform"]
         SC["llm-d-sc<br/>50051 gRPC"]
         Q["LLMInferenceService<br/>qwen25-3b-maas x1"]
-        G["LLMInferenceService<br/>granite-31-8b-maas x2"]
+        G["LLMInferenceService<br/>granite-31-8b-maas x1"]
+        M["LLMInferenceService<br/>qwen3-14b-maas x2"]
+        TH["LLMInferenceService<br/>thinking 30B x1, coder x1<br/>(since 2026-12-17)"]
     end
 
     subgraph ING["openshift-ingress - MaaS gateway"]

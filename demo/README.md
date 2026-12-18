@@ -265,9 +265,12 @@ Deployment that already existed — an ordering that could not be reproduced fro
 git. `oc diff -k demo/install/overlays/rhgaudi3s2` must now return empty; if it
 does not, the cluster and this repo have diverged, which is the bug the bundle
 exists to catch. Two things to know before applying: the model pods take 2–5
-minutes to load, and a model-template change **cannot surge** on this node (8-core
-request against ~3.3 free), so the old pod has to terminate first. See
-`install/README.md`.
+minutes to load, and a model-template change **could not surge** on this node
+while it was committed to 98% of its CPU requests (an 8-core request against
+~3.3 free), so the old pod had to terminate first. That is no longer the case
+after the 2026-12-17 cleanup — roughly 50 cores are free, so the surge pod
+schedules and rollouts roll. The card count is the constraint to check instead:
+a third replica of a model needs a free card. See `install/README.md`.
 
 Config can be checked before rollout, from inside the running pod, because the
 binary takes the path via `-c` and validate is `-t` (there is no bare path
@@ -292,10 +295,10 @@ graded end to end (`install/overlays/rhgaudi3s2/evidence/2026-12-17-routing-matr
 | Label | Model | Where |
 |---|---|---|
 | `SIMPLE` | `qwen25-3b-maas` | CPU pool — cost lane, not a fast lane |
-| `MEDIUM` | `qwen3-14b-maas` | Intel accelerator — fastest model on the node (59–62 tok/s) |
-| `COMPLEX` | `qwen3-14b-maas` | same card; the classifier labels difficulty, not domain |
+| `MEDIUM` | `qwen3-14b-maas` | Intel accelerator, **two replicas** — 59–62 tok/s per stream |
+| `COMPLEX` | `qwen3-14b-maas` | the same two replicas; the classifier labels difficulty, not domain |
 | `REASONING` | `qwen3-30b-thinking-maas` | Intel accelerator — 30–70 s per answer, four concurrent slots |
-| `else` | `granite-31-8b-maas` | degraded path only: classifier unreachable, or a missing label |
+| `else` | `granite-31-8b-maas` | degraded path only: classifier unreachable, or a missing label. **One** replica |
 
 Four labels do **not** imply four models, and two labels sharing the 14B is a
 decision rather than an omission: `COMPLEX` does not mean "code", so sending it
@@ -312,9 +315,12 @@ Two consequences a reader of the numbers above needs:
   which is why the accelerator `read_timeout_ms` is 180 s and why the canary
   gives that one row 256 tokens instead of 24.
 - **`else` is no longer ordinary traffic.** It used to absorb `REASONING`; now it
-  only fires when the classifier cannot be reached. That makes the granite pair's
-  second replica a live question rather than a settled one — see
-  `install/STAGING.md`.
+  only fires when the classifier cannot be reached, or when its 2 s budget
+  expires. Once that was measured, the granite pair's second replica became a
+  card spent on a path nothing takes — so it went to the 14B, which carries both
+  MEDIUM and COMPLEX. The fallback runs one replica now and the hot tier runs
+  two, for the same five cards in total. See `install/STAGING.md` and
+  `.../evidence/2026-12-17-hot-tier-scaling.md`.
 
 The one model still unapplied is `qwen3-vl-8b` (vision), in
 `install/overlays/rhgaudi3s2/models-qwen3-vl-8b.yaml`. It is deliberately not in
