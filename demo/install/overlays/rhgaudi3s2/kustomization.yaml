@@ -12,6 +12,11 @@ resources:
   - models-qwen3-coder.yaml
   - models-qwen3-14b.yaml
   - models-qwen3-30b-thinking.yaml
+  # Vision: the only capability category the node lacked. One card, reachable by
+  # name at the gateway, not a routing tier (nothing classifies to it). Read the
+  # header of the file before touching it -- the claim must already hold the 16
+  # downloaded files at its root, or the pod CrashLoops on a missing config.json.
+  - models-qwen3-vl-8b.yaml
   - models-access.yaml
 
 # The local registry is a property of the cluster, not of the demo. Pinning the

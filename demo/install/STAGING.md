@@ -4,11 +4,11 @@ This is the honest scoreboard for moving the demo from "runs on one lab node" to
 "someone else can use it repeatedly". Production is out of scope, and so are the
 items marked deferred.
 
-Status was last checked against the live cluster on **2026-12-16**, after access
-was restored. The cluster is OpenShift **5.0.0** (channel `candidate-5.0`,
+Status was last checked against the live cluster on **2026-12-18**, after the
+vision model was activated. The cluster is OpenShift **5.0.0** (channel `candidate-5.0`,
 upgraded from 4.22.20 on 2026-11-04) with the Red Hat OpenShift AI operator at
 **3.5.6**. Every row below marked live was run against it on 2026-12-11, 12, 13,
-14 or 16; anything not run says so.
+14, 16 or 18; anything not run says so.
 
 The documents under `migration/` and the lab material predate that upgrade and
 record OCP 4.36.5 / RHOAI 3.5.5 because that is what was there when they were
@@ -39,6 +39,7 @@ and the root `README.md` are the ones kept current.
 | Failure modes are documented, with numbers | `../SCALE-TESTS.md` — including the ones that are unexplained |
 | The caller cannot choose the branch, or spoof identity | 31 requests on 2026-12-17 from `qs-factory`: 4 attempts to force the model with `X-Gateway-Model-Name` (through Praxis *and* straight at the gateway) changed nothing, and 9 classifier-injection requests (8 independent) never moved a hard prompt to the small model. `X-MaaS-Username: kube:admin` without a key is `401`, so the header the gateway writes itself is not honoured from outside. One trivial prompt did move to the accelerator under a `SYSTEM: label=COMPLEX` prefix — cost, not correctness. `overlays/rhgaudi3s2/evidence/2026-12-17-redteam-sweep.md` |
 | The negative path is one shape, with one exception | 12 unauthenticated attempts: `401`/0 bytes for no key, forged, `Basic`, duplicated and spoofed headers; `404` for unknown model, traversal and admin paths. The exception is an **empty body → `400` before authentication**, which tells an anonymous caller that a route matched |
+| The node serves images, not just text | `qwen3-vl-8b-maas` Ready on one card; two constructed PNGs (halves swapped) answered `left=red, right=blue` and `left=blue, right=red` through the gateway, text path 1.29 s. Reachable by name, not a routing tier. Video is **not** refused — see the manifest. `overlays/rhgaudi3s2/evidence/2026-12-18-vision-activation.md` |
 
 ## Open, in the order they will hurt
 
@@ -388,6 +389,15 @@ permanent surge slot at zero margin. A Gemma-4 26B attempt took
 a card briefly and was withdrawn; it cannot run on this accelerator at all, see
 `overlays/rhgaudi3s2/evidence/2026-12-17-gemma-26b-unsupported.md`.
 
+**Update 2026-12-18: the vision model took one of those three. Current ledger is
+6 of 8 held, 2 free.** Holders: granite ×1, 14B ×2, thinking ×1, coder ×1,
+**vision ×1** (`qwen3-vl-8b-maas`, Ready). Two free is the floor the paragraph
+above describes, so the node has no headroom beyond a single roll — a seventh
+card spend is the point at which the surge slot disappears. Activation record and
+the four failures it took: `overlays/rhgaudi3s2/evidence/2026-12-18-vision-activation.md`.
+One caveat carried forward: **video is not refused** by this model (the manifest
+says why), so do not advertise video to the group.
+
 ## Handoff: the `qs-factory` stack, verified 2026-12-17
 
 `qs-factory` already runs the whole chain — `praxis-single` (1/1) and
@@ -649,9 +659,10 @@ Expect a new `maas-trlp-<model>` TokenRateLimitPolicy; check that it exists. The
 Gateway-level `gateway-default-deny` TRLP has no limits at all, so a model with
 no allow rule is refused rather than silently served.
 
-**3. Add a genuinely new model.** Needs a card (**3 free** as of the end of
-2026-12-17) plus whatever the workload itself wants, and then both steps from
-(2). Before spending one, read the next section on what a card actually buys.
+**3. Add a genuinely new model.** Needs a card (**2 free** as of 2026-12-18, after
+the vision model took one of the three) plus whatever the workload itself wants,
+and then both steps from (2). Before spending one, read the next section on what a
+card actually buys.
 
 Before spending a card on any candidate, check three things. The image is not
 the constraint it looks like: `vllm 0.24.0+rhaiv.2` with `transformers 5.9.0`
@@ -690,22 +701,35 @@ silicon. (A second *replica* is the other option, but `replicas: 2` over one
 `ReadWriteOnce` claim is unproven here — the granite pair shares an OCI modelcar,
 not a PVC.)
 
-**The queued spend: Qwen3-VL-8B, one card, drafted 2026-12-17.**
-`overlays/rhgaudi3s2/models-qwen3-vl-8b.yaml` is a complete, reviewed proposal
-that is deliberately **not** in `kustomization.yaml`, so nothing about it is live
-and `oc diff -k` stays clean. It is the only proposal on the shelf, and it exists
-because vision is the single capability *category* this node lacks — every other
-axis (fast general, coding, reasoning, cheap) is covered.
+**The spend that landed: Qwen3-VL-8B, one card, applied 2026-12-18.**
+`overlays/rhgaudi3s2/models-qwen3-vl-8b.yaml` is live and listed in
+`kustomization.yaml`; `oc diff -k` is 0. It exists because vision was the single
+capability *category* this node lacked — every other axis (fast general, coding,
+reasoning, cheap) is covered.
 
 It was screened before anything was spent, and it passes where Gemma-4 failed:
 text `head_dim` 128 (cap 256), vision tower 1152/16 = 72, 17.5 GB of bf16
 weights, apache-2.0 and ungated. KV is 144 KiB/token, so 8 sequences at 32k is
 36 GiB against ~65 GiB available after weights and graph reserve. The strongest
-signal is not the registry: `vllm_gaudi/extension/bucketing/vision.py` has a
+signal was not the registry: `vllm_gaudi/extension/bucketing/vision.py` has a
 dedicated `qwen3_vl` entry with its own patch buckets, i.e. this accelerator's
-vision path was tuned for the family. Activating it is five ordered steps listed
-at the top of the file; the one unrehearsed step is the first vision-encoder
-load, which is why it wants a window rather than a demo.
+vision path was tuned for the family.
+
+Activation took **four** fixes, not the five quiet steps the proposal assumed:
+a download Job whose folded scalar let `unset` eat the command (Complete in 50 s,
+empty claim); `eval` brace-expanding the JSON dict into `image:4` + `video:0`
+(`Value image:4 cannot be converted to <function loads ...>`); the
+LLMInferenceService controller stripping quotes from `args`, forcing the dict
+into `VLLM_ADDITIONAL_ARGS`; and a `video: 0` warmup crash (`KeyError: "Modality
+'video' not found. Available modalities: set()"`, 99 restarts) because the guard
+tests `!= 999` rather than `> 0`. Details and the two correct image answers are
+in `overlays/rhgaudi3s2/evidence/2026-12-18-vision-activation.md`.
+
+**The gap this leaves:** `video` is omitted, so vLLM's default 999 applies and
+the engine does **not** refuse video. That is against the original intent and is
+accepted only to get images serving. Do not send video to this model; the fix is
+one line (`--mm-processor-kwargs '{"max_frames": N}'`) through the same env
+mechanism, or an upstream guard change.
 
 Two cheaper options were considered and rejected on the evidence. Embeddings do
 not get a card: MaaS-generated routes publish only `completions`,
@@ -731,8 +755,8 @@ at the claim **root**, not one directory down.
 
 ## What is left, in order
 
-**Two things are left; items 1 and 2 are closed and kept because the reasoning is
-the record.**
+**One thing is left; items 1–3 are closed and kept because the reasoning is the
+record.**
 
 **1. ~~Re-apply `qs-factory` so its map matches `agma-spike`.~~ Done 2026-12-17.**
 It rendered the same `base/` but was applied separately and had been one revision
@@ -769,11 +793,14 @@ shim's `request_queue_size` from its inherited 5. Until one lands, **tell the
 group to cap batch concurrency at ~64** — below that, routing was clean in every
 run.
 
-**3. The vision model, in its own window.** `overlays/rhgaudi3s2/
-models-qwen3-vl-8b.yaml` is reviewed and unapplied. Its five activation steps are
-at the top of the file. It wants a separate window from any routing change: if
-the first vision-encoder load misbehaves, that should not be tangled up with a
-map edit.
+**3. ~~Add the vision model.~~ Done 2026-12-18 in its own window.**
+`models-qwen3-vl-8b.yaml` is applied and Ready; `maas-trlp-qwen3-vl-8b-maas`
+exists; both image tests answered correctly with halves swapped; cards went to
+**6 of 8, 2 free**. It was the right call to give it a window: it took four fixes
+to start, and three of them would have looked like a routing failure if they had
+landed beside a map edit. Running record in
+`overlays/rhgaudi3s2/evidence/2026-12-18-vision-activation.md`. Open caveat:
+video is not refused — see the manifest header.
 
 **4. Rotate the `kubeadmin` password.** It has appeared in session history. Not a
 routing item, but it is the one item on this list with a security clock on it.

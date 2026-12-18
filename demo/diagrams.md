@@ -346,9 +346,10 @@ flowchart LR
 (98%) while using ~30% of its cores, and **8 of 8** cards were held. That single
 sentence explained why a 4-CPU second replica would have been fragile and why a
 1-CPU one fit. **Both numbers have since moved:** after the 2026-12-17 cleanup
-the node is ~237 cores requested of 287 (≈50 free) and **5 of 8** cards are
-held, so the packing argument no longer binds — the binding constraint is now
-the card count alone.
+the node is ~237 cores requested of 287 (≈50 free), and as of 2026-12-18 **6 of
+8** cards are held (the vision model took one of the three that were free), so
+the packing argument no longer binds — the binding constraint is now the card
+count alone, with two free as the surge slot.
 
 ### 1.10 Scheduled verification and alert delivery
 
@@ -407,6 +408,7 @@ flowchart TB
         G["LLMInferenceService<br/>granite-31-8b-maas x1"]
         M["LLMInferenceService<br/>qwen3-14b-maas x2"]
         TH["LLMInferenceService<br/>thinking 30B x1, coder x1<br/>(since 2026-12-17)"]
+        VL["LLMInferenceService<br/>vision 8B x1<br/>(since 2026-12-18, by name)"]
     end
 
     subgraph ING["openshift-ingress - MaaS gateway"]

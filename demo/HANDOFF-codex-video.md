@@ -206,7 +206,7 @@ grey-on-grey. Avoid scrolling during beats; everything important above the fold.
 | MaaS key | Secret `agma-spike/maas-api-key`, key `MAAS_API_KEY`, subscription `maas-unlimited` (100,000,000 tok/1h since 2026-12-17; was 1,000,000) |
 | Quota scene | Subscription `maas-metered` exists: 120 tokens / 1m per model |
 | Models | six registered, all `Ready`: `qwen25-3b-maas` and `granite-31-8b-cpu-maas` (no accelerator request → CPU), and `granite-31-8b-maas`, `qwen3-14b-maas`, `qwen3-30b-thinking-maas`, `qwen3-coder-30b-a3b-maas` (1 × `habana.ai/gaudi` each). The router sends traffic to four of them; the coder and the CPU 8B are reachable **by name at the gateway** only |
-| Accelerator capacity | 8 allocatable, **5 held** (granite ×1, 14B ×2, thinking 30B, coder), **3 free** — a vision model is the plan for one of them, and it is unapplied |
+| Accelerator capacity | 8 allocatable, **6 held** (granite ×1, 14B ×2, thinking 30B, coder, **vision 8B since 2026-12-18**), **2 free** — two free is the surge floor, so no seventh card without giving one up |
 
 Minting a key (must go through the gateway; `maas-api` directly 500s because
 Authorino injects `X-MaaS-Username`):

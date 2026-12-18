@@ -1,25 +1,30 @@
-# PROPOSAL -- not applied, and deliberately not listed in kustomization.yaml.
+# ACTIVE since 2026-12-18. Live, Ready, serving images through the gateway.
 #
 # Qwen3-VL-8B-Instruct, a vision model on one Gaudi card.
 #
-# Nothing in this file has been deployed. `oc diff -k demo/install/overlays/
-# rhgaudi3s2` stays clean while it sits here, because an unused file is not a
-# resource. To activate, in one window, in this order:
+# Activation, as executed (the list below is the record, not a to-do):
 #
-#   1. create the claim (this file, first document)
-#   2. run the download Job described below; wait for Complete
-#   3. add `- models-qwen3-vl-8b.yaml` to kustomization.yaml resources
-#   4. add the model to BOTH subscriptions and to maasauthpolicy/maas-demo-access
-#      in models-access.yaml -- a model outside the subscription is not served,
-#      and the gateway's default-deny means "not served" is a 403, not a fallback
-#   5. oc apply -k, then confirm `maas-trlp-qwen3-vl-8b-maas` exists
+#   1. created the claim (first document)       -> Bound, 40Gi, RWX, nfs-storage
+#   2. ran the one-shot download Job (below)    -> 18 GB in 13:05, 16 files
+#   3. listed this file in kustomization.yaml
+#   4. added the model to both subscriptions and to maasauthpolicy/maas-demo-access
+#      in models-access.yaml
+#   5. oc apply -k                             -> Ready True in ~8.5 min, and the
+#      controller generated `maas-trlp-qwen3-vl-8b-maas`
+#
+# `oc diff -k demo/install/overlays/rhgaudi3s2` is 0 lines after the apply. Full
+# timeline, the two shell/controller traps, and the image test results are in
+# `evidence/2026-12-18-vision-activation.md`. The one thing to know before
+# touching this file: the claim must already hold the 16 downloaded files at its
+# ROOT, or the pod CrashLoops on a missing config.json and you will be reading
+# argparse errors that are not about args.
 #
 # WHY THIS MODEL AND NOT A BIGGER TEXT ONE
 #
-# Vision is the only capability *category* the node lacks. Every other axis is
+# Vision was the only capability *category* the node lacked. Every other axis is
 # covered: fast general (14B), coding (Coder-30B), explicit reasoning (thinking
-# 30B), cheap (CPU pair). A better text model would be a marginal gain at 25-30
-# tok/s; a vision model is a capability that does not exist here at all.
+# 30B), cheap (CPU pair). A better text model would have been a marginal gain at
+# 25-30 tok/s; vision was a capability that did not exist here at all.
 #
 # SCREENED 2026-12-17, before spending anything:
 #
@@ -45,19 +50,45 @@
 # 4k tokens. 8 sequences is the coder's number and the KV arithmetic above says
 # it fits with room to spare.
 #
-# WHY video IS SET TO ZERO
+# WHY VIDEO IS **NOT** SET TO ZERO, AND WHAT THAT COSTS
 #
-# Qwen3-VL accepts video, and video token cost is unbounded in a way an image is
-# not: `temporal_patch_size: 2` folds frames, so a 30-second clip is tens of
-# thousands of tokens and one request can pin the engine for minutes. This is a
-# shared node. Images at 4 per prompt, video refused.
+# The plan was `{"image":4,"video":0}`: four images per prompt, video refused,
+# because a 30 s clip is tens of thousands of tokens at `temporal_patch_size: 2`
+# and one request can pin the engine on a shared node.
 #
-# THE ONE ARG TO WATCH ON FIRST LOAD
+# That config does not start on vllm_gaudi 0.24. Its multimodal warmup sets
+# `is_video_warmup` whenever `video` is configured to anything other than the
+# sentinel `999` -- including `0` -- and then requests a dummy video batch this
+# build cannot construct:
 #
-# `--limit-mm-per-prompt` takes a JSON dict on this vLLM (0.24). If the parser
-# rejects it, the fallback spelling is `image=4,video=0` (no braces, no quotes);
-# either way the failure is a CrashLoop with the argparse error in the first ten
-# lines of log, not a silent misconfiguration.
+#   KeyError: "Modality 'video' not found. Available modalities: set()"
+#
+# CrashLoop, 99 restarts, observed 2026-12-18. The guard is upstream's to fix.
+#
+# So `video` is omitted, which means vLLM applies its default of **999** and the
+# engine does NOT refuse video. That is a real gap against the original intent,
+# accepted to get images serving. Follow-up (one line, same env mechanism): cap
+# frames with `--mm-processor-kwargs '{"max_frames": N}'`, or revisit when the
+# upstream guard tests `> 0` instead of `!= 999`. Until then: do not send video.
+#
+# HOW THE DICT REACHES vLLM (two traps, both found the hard way)
+#
+# 1. The KServe entrypoint runs `eval "exec vllm serve ... $@"`, so a bare
+#    `={"image":4}` in `args` is brace-expanded into `image:4` and `video:0`, and
+#    vLLM dies with `Value image:4 cannot be converted to <function loads ...>`.
+# 2. The LLMInferenceService controller strips quote characters from `args`, so
+#    the usual fix of single-quoting the JSON does not survive to the pod.
+#
+# An **env value** is passed through byte-for-byte by both the controller and the
+# kubelet, and backslash-escaped braces suppress brace expansion at the eval:
+#
+#   env:
+#     - name: VLLM_ADDITIONAL_ARGS
+#       value: '--limit-mm-per-prompt=\{\"image\":4\}'
+#
+# Reproduce either trap without touching the cluster:
+#
+#   bash -c 'eval "printf \"[%s]\\n\" $@"' -- '--limit-mm-per-prompt={"image":4}'
 #
 # Two things this proposal does NOT do, both one-line follow-ups after the first
 # successful load rather than part of it:
@@ -68,8 +99,8 @@
 #     `tokenizer_config.json`, and the 14B only needed an explicit one because a
 #     nothink template happened to be sitting on that claim.
 #
-# The card: this is the one spend. Three cards are free as of 2026-12-17; using
-# one leaves two, which keeps a surge slot for Gaudi rollouts.
+# The card: this is the one spend. Five were held before this, three free; using
+# one leaves two free, which keeps a surge slot for Gaudi rollouts.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -109,12 +140,21 @@ spec:
           - --dtype=bfloat16
           - --max-model-len=32768
           - --max-num-seqs=8
-          # 4 images per prompt, video refused. See the header on the fallback
-          # spelling if this parser version wants `image=4,video=0`.
-          - '--limit-mm-per-prompt={"image":4,"video":0}'
           # Required by MaaS: the gateway meters completion tokens from the
           # reply's usage block. Every registered model here carries it.
           - --enable-force-include-usage
+        # 4 images per prompt. Video is omitted rather than refused -- see the
+        # header for why `video:0` crash-loops warmup and what that gap costs.
+        # This cannot be an `args` entry: the
+        # LLMInferenceService controller strips quote characters from args, and
+        # the entrypoint then `eval`s what is left, so an unquoted dict brace-
+        # expands into `image:4` and `video:0` and vLLM dies on "Value image:4".
+        # An env value is passed through byte-for-byte by both the controller and
+        # the kubelet; the backslashes suppress brace expansion at the eval and
+        # are consumed by it, so vLLM's argv holds the plain JSON. See the header.
+        env:
+          - name: VLLM_ADDITIONAL_ARGS
+            value: '--limit-mm-per-prompt=\{\"image\":4\}'
         resources:
           # Scaled from the 14B's figures: 17.5 GB of weights against its 28 GB,
           # so the same host-memory request with more headroom. The KV cache
@@ -158,6 +198,13 @@ spec:
 # which is exactly the trap recorded in the 2026-12-17 evidence: `hf download`
 # fails with "offline mode is enabled" after appearing to start. Unset all three.
 #
+# The unset and the download MUST be separate lines (`|` literal block, as below).
+# Written as a plain multi-line scalar they fold into one command,
+# `unset A B C hf download Qwen/... --local-dir /mnt/models`, where `unset`
+# silently accepts every word as a variable name, exits 0, and downloads nothing.
+# Observed 2026-12-18: the Job reported Complete in 50 s with an empty claim and
+# not one line of output. Always check `config.json` is at the claim root.
+#
 # apiVersion: batch/v1
 # kind: Job
 # metadata:
@@ -173,7 +220,8 @@ spec:
 #           image: registry.redhat.io/rhaii/vllm-gaudi-rhel9@sha256:f44bd360c45f3cd025491cfe608514263a1d00f8a6a5b6cc7ef9df31da749efd
 #           command: ["/bin/bash","-lc"]
 #           args:
-#             - unset HF_HUB_OFFLINE HF_HUB_DISABLE_TELEMETRY TRANSFORMERS_OFFLINE
+#             - |
+#               unset HF_HUB_OFFLINE HF_HUB_DISABLE_TELEMETRY TRANSFORMERS_OFFLINE
 #               hf download Qwen/Qwen3-VL-8B-Instruct --local-dir /mnt/models
 #           volumeMounts:
 #             - name: weights

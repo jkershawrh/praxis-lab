@@ -34,6 +34,8 @@ spec:
       namespace: ai-models
     - name: qwen3-coder-30b-a3b-maas
       namespace: ai-models
+    - name: qwen3-vl-8b-maas
+      namespace: ai-models
   # One identity and no group plumbing. A real deployment would name the owning
   # team's group instead of every authenticated user.
   subjects:
@@ -82,6 +84,11 @@ spec:
       tokenRateLimits:
         - limit: 100000000
           window: 1h
+    - name: qwen3-vl-8b-maas
+      namespace: ai-models
+      tokenRateLimits:
+        - limit: 100000000
+          window: 1h
   priority: 20
 ---
 apiVersion: maas.opendatahub.io/v1alpha1
@@ -121,6 +128,11 @@ spec:
         - limit: 120
           window: 1m
     - name: qwen3-coder-30b-a3b-maas
+      namespace: ai-models
+      tokenRateLimits:
+        - limit: 120
+          window: 1m
+    - name: qwen3-vl-8b-maas
       namespace: ai-models
       tokenRateLimits:
         - limit: 120

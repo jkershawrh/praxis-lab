@@ -224,7 +224,7 @@ Files:
 | `install/base/config/single.yaml` | gateway config: selection, routing, credential injection, `runtime.upstream_ca_file` (mounted into the pod as `single.yaml`) |
 | `verify-e2e.sh` | the run above: five prompts, prints label/model/latency. `ASSERT=1` makes it exit non-zero on a misroute; `install/base/cronjob-verify-e2e.yaml` runs it that way every 30 min |
 | `maas-access.yaml` | demo superset of the lab policy, adding one `modelRef` per list (not applied to the two-model shape) |
-| `install/overlays/rhgaudi3s2/models-*.yaml` | the four applied model definitions (14B, thinking 30B, coder, CPU 8B) plus `models-qwen3-vl-8b.yaml`, a vision proposal that is **not** applied — see "The five-tier map, as applied" |
+| `install/overlays/rhgaudi3s2/models-*.yaml` | the five applied model definitions (14B, thinking 30B, coder, CPU 8B, vision 8B) — see "The five-tier map, as applied" |
 
 The selector map that goes with that config (baked into
 `install/base/praxis-single.yaml`, not the file). Two-model shape first, which is
@@ -322,10 +322,12 @@ Two consequences a reader of the numbers above needs:
   two, for the same five cards in total. See `install/STAGING.md` and
   `.../evidence/2026-12-17-hot-tier-scaling.md`.
 
-The one model still unapplied is `qwen3-vl-8b` (vision), in
-`install/overlays/rhgaudi3s2/models-qwen3-vl-8b.yaml`. It is deliberately not in
-`kustomization.yaml`: a file not listed there is inert, and the five activation
-steps are documented at the top of it.
+Vision is the one capability that is **not** a routing label: `qwen3-vl-8b-maas`
+(one card) is applied, Ready, and reachable **by name** at the gateway — nothing
+in the classifier maps to it, exactly as with the coder. It shares nothing with
+the tiers above, so the routing table is unchanged. Activation record, including
+the four failures it took to start and the fact that video is **not** refused:
+`install/overlays/rhgaudi3s2/evidence/2026-12-18-vision-activation.md`.
 
 ## What this demo does not claim
 

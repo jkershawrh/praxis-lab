@@ -54,8 +54,8 @@ overlays/rhgaudi3s2/      facts about this machine, and nothing else
   models-qwen3-14b.yaml     qwen3-14b-maas                (2 cards; MEDIUM + COMPLEX)
   models-qwen3-30b-thinking.yaml  qwen3-30b-thinking-maas (1 card; REASONING)
   models-qwen3-coder.yaml   qwen3-coder-30b-a3b-maas     (1 card; gateway-only)
-  models-access.yaml        MaaSModelRef + subscription entries for the four above
-  models-qwen3-vl-8b.yaml   vision proposal, **deliberately not in kustomization**
+  models-access.yaml        MaaSModelRef + subscription entries for all five above
+  models-qwen3-vl-8b.yaml   qwen3-vl-8b-maas             (1 card; vision, gateway-only)
   host-facts.md             NUMA map, accelerator cards, why 48
   evidence/                 raw records behind the claims in ../STAGING.md
   kustomization.yaml        image digests, the six model files and three patches
