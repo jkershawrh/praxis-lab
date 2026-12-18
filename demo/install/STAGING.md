@@ -218,6 +218,13 @@ and the root `README.md` are the ones kept current.
    `overlays/rhgaudi3s2/granite-scale.yaml`). It does **not** make a template
    change a rolling one — the rollout still deadlocks on the surge (below), so it
    is an outage either way — see the rollout policy.
+   **And a PDB is not the missing piece here (checked 2026-12-18).** This is a
+   single-node cluster: both 14B replicas and every other model are on
+   `rhgaudi3s2`, so there is nowhere to evict *to*. `minAvailable: 1` would not
+   protect a replica; it would only make `oc drain` refuse and force
+   `--disable-eviction`, turning planned node maintenance into a fight while
+   buying no availability. The honest statement is the one above — a drain here
+   is a planned outage — not a PDB.
 7. **The quota is shared by whoever holds the key.** Policy below.
 8. **Token accounting can fail open, silently.** The `payload-processing`
    EnvoyFilter (the `ext_proc` hop that counts tokens) is configured with
