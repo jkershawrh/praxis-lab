@@ -63,10 +63,19 @@ and the root `README.md` are the ones kept current.
    `base/deploy-keepalive.yaml` holds that connection warm with one request every
    10 s (`max_tokens: 1`, a prompt that classifies SIMPLE so it stays on the CPU
    3B — no Gaudi card). A CronJob cannot do this: one minute exceeds the whole
-   lifetime, so every run would re-dial cold. Verified with 50/50 clean user
-   samples at 30 s idle and 0 non-200 ticks in 150 tries; p ≈ 0.011 against the
-   pre-fix rate. Because Authorino is one pod shared by both gateway replicas,
-   the single warm connection covers every tenant, not just `agma-spike`.
+   lifetime, so every run would re-dial cold. The first short verification window
+   read 50/50 clean user samples at 30 s idle and 0 non-200 ticks in 150 tries
+   (p ≈ 0.011 against the pre-fix rate) — **that window was too short, and the
+   longer one is less flattering: 4 failed first attempts in 474 ticks (0.84%)
+   over 82 minutes, every one of them repaired by the second attempt in
+   0.20–0.26 s.** In the same period, one real user-shaped canary request of 62
+   failed outright. The mitigation converts "the first request after ~30 s of
+   quiet fails" into "0.8% of ticks fail once and succeed on retry, and a user
+   request that lands inside that gap still fails". Two of those four failures
+   are also indistinguishable from an unexplained 500 unless you filter on
+   `chars=25`, which is why the shim log carries it. Because Authorino is one pod
+   shared by both gateway replicas, the single warm connection covers every
+   tenant, not just `agma-spike`.
    **Two consequences to remember.** (a) The cluster is never truly idle while
    this runs, so any future idle-500 measurement must scale
    `deploy/praxis-keepalive` to 0 first or it measures nothing. (b) Every tick
