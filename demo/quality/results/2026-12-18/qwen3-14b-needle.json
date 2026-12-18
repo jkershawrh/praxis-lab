@@ -2,7 +2,7 @@
   "case": "qwen3-14b.needle",
   "model": "qwen3-14b-maas",
   "http": 200,
-  "seconds": 2.06,
+  "seconds": 1.24,
   "proves": "the context window is usable past a few pages (~3k tokens)",
-  "raw": "{\"id\":\"chatcmpl-2d66cf5c-b445-46fb-8f76-c80b5914d676\",\"object\":\"chat.completion\",\"created\":1797624783,\"model\":\"qwen3-14b-maas\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"QUIET-7\",\"refusal\":null,\"annotations\":null,\"audio\":null,\"function_call\":null,\"reasoning\":null},\"logprobs\":null,\"finish_reason\":\"stop\",\"stop_reason\":null,\"token_ids\":null,\"routed_experts\":null}],\"service_tier\":null,\"system_fingerprint\":\"vllm-0.24.0+rhaiv.2-4c534a30\",\"usage\":{\"prompt_tokens\":2410,\"total_tokens\":2415,\"completion_tokens\":5,\"prompt_tokens_details\":null},\"prompt_logprobs\":null,\"prompt_token_ids\":null,\"prompt_text\":null,\"kv_transfer_params\":null}"
+  "raw": "{\"id\":\"chatcmpl-cbe51a66-ecbe-400c-9621-e8dee1e67e36\",\"object\":\"chat.completion\",\"created\":1797628772,\"model\":\"qwen3-14b-maas\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"QUIET-7\",\"refusal\":null,\"annotations\":null,\"audio\":null,\"function_call\":null,\"reasoning\":null},\"logprobs\":null,\"finish_reason\":\"stop\",\"stop_reason\":null,\"token_ids\":null,\"routed_experts\":null}],\"service_tier\":null,\"system_fingerprint\":\"vllm-0.24.0+rhaiv.2-4c534a30\",\"usage\":{\"prompt_tokens\":2410,\"total_tokens\":2415,\"completion_tokens\":5,\"prompt_tokens_details\":null},\"prompt_logprobs\":null,\"prompt_token_ids\":null,\"prompt_text\":null,\"kv_transfer_params\":null}"
 }

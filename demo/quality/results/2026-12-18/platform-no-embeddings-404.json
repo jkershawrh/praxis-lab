@@ -1,0 +1,8 @@
+{
+  "case": "platform.no-embeddings.404",
+  "model": "qwen25-3b-maas",
+  "http": 404,
+  "seconds": 1.16,
+  "proves": "the gateway still exposes no embedding route \u2014 if this ever returns 200, someone added the path and RAG through the gateway became possible",
+  "raw": "{\"detail\":\"Not Found\"}"
+}

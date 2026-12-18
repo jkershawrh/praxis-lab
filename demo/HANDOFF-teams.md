@@ -114,17 +114,41 @@ treat any copy of it as already leaked.
 
 ## 4. Which model to use
 
-| Model | Hardware | Use it for | Honest caveat |
-|---|---|---|---|
-| `qwen25-3b-maas` | CPU (8–32 cores) | Classification, short extraction, routing probes, bulk cheap calls | Small. ~0.9 s tuned, ~2–3 s cold. Do not ask it to reason |
-| `granite-31-8b-cpu-maas` | CPU | Same weights as the Gaudi granite, without spending a card | Much slower than the Gaudi copy |
-| `granite-31-8b-maas` | 1 Gaudi | Default general chat, tool/function calling, structured output | IBM family; different prompt style from Qwen. Test your prompts |
-| `qwen3-14b-maas` | 2 × 1 Gaudi | General work; the only tier with two replicas | Two replicas on **one** node is throughput, not availability |
-| `qwen3-30b-thinking-maas` | 1 Gaudi | Multi-step reasoning, proofs, hard analysis | **Read §6.3.** Returns `content: null`; 30–70 s |
-| `qwen3-coder-30b-a3b-maas` | 1 Gaudi | Code generation, refactoring, test writing | MoE — fast per token, but not a 30B-dense coder |
-| `qwen3-vl-8b-maas` | 1 Gaudi | Image + text | Newest addition (2026-12-18); least exercised of the seven |
+Context length and concurrency below are read from the running vLLM arguments
+(`max-model-len`, `max-num-seqs`), not from the model cards. Check them again
+after any redeploy — nothing enforces them as a contract.
 
-Two ways to call, and you should know which one you are using:
+| Model | Engine / hardware | Context | Concurrent | Use it for | Caveat |
+|---|---|---|---|---|---|
+| `qwen25-3b-maas` | vLLM CPU, 8–32 cores | 4,096 | 16 | Classification, short extraction, routing probes, bulk cheap calls | 4k only. ~0.9 s tuned, ~2–3 s cold. Do not ask it to reason |
+| `granite-31-8b-cpu-maas` | vLLM CPU | **8,192** | 8 | Same weights as the Gaudi granite, without spending a card | Slow, but **the only granite with room for a long prompt** |
+| `granite-31-8b-maas` | vLLM Gaudi, 1 card | **4,096** | 16 | Default general chat, tool/function calling, structured output | **Smallest context of all seven** — half its own CPU twin (§4.1) |
+| `qwen3-14b-maas` | vLLM Gaudi, 2 × 1 card | 16,384 | 32 each (**64** total) | General work; the MEDIUM/COMPLEX traffic tier | Two replicas on one node is throughput, not availability |
+| `qwen3-30b-thinking-maas` | vLLM Gaudi, 1 card | 32,768 | **4** | Multi-step reasoning, proofs, hard analysis | **4 concurrent only.** Read §6.3; 30–70 s |
+| `qwen3-coder-30b-a3b-maas` | vLLM Gaudi, 1 card | 16,384 | 8 | Code generation, refactoring, tests | MoE — 3B active of 30B total, fast per token |
+| `qwen3-vl-8b-maas` | vLLM Gaudi, 1 card | 32,768 | 8 | Image + text | Newest addition (2026-12-18), least exercised |
+
+### 4.1 The granite context paradox
+
+The Gaudi copy of granite is configured with **half** the context of the CPU copy
+of the same weights: `4096` versus `8192`. Measured at the boundary — a 2,689
+token prompt answered `200` in 2.7 s on the Gaudi copy, and a ~6,000 token prompt
+on the same model returned:
+
+```json
+{"error":{"message":"This model's maximum context length is 4096 tokens.
+ However, you requested 16 output toke…"}}
+```
+
+So if you are summarising documents, chunking transcripts, or doing anything
+that grows with input size, **granite on Gaudi is the wrong choice** despite
+being the "bigger" tier. Use the CPU granite and pay the latency, or use
+`qwen3-14b-maas` (16k, measured answering a 15,630-token prompt correctly).
+
+This is the number most likely to break a pipeline in production, because the
+failure appears only once real inputs arrive — never in a smoke test.
+
+### 4.2 Two ways to call
 
 - **Explicit** — you set `model` yourself, as above. Predictable. What most teams
   want.
@@ -133,6 +157,114 @@ Two ways to call, and you should know which one you are using:
   in `model`; a classifier picks the tier and rewrites it. Read the response
   header `x-gateway-model-name` to learn what answered. In-cluster only, and it
   is a demo path, not a supported API.
+
+### 4.3 Everything else on the cluster is not yours to call
+
+`oc get inferenceservice -A` shows about a dozen more model servers. **None of
+them is reachable through this gateway**, and this is not an oversight:
+
+| Namespace | Models there |
+|---|---|
+| `rhxintel-loan` | `gemma-4-26b-tdx`, `gemma-4-26b-tdx-k332`, `granite-embedding-125m`, `redhataigemma-4-26b-a4b-it-sml` |
+| `openshell-demo` | `vllm-cpu`, `vllm-gpu`, `vllm-gpu-approved`, `vllm-gpu-small` |
+| `physical-ai-adjudicator` | `granite-31-8b-adjudicator` |
+| `keycloak-oidc-demo` | `jina-embeddings-v3-cpu` |
+| `ai-models` | `qwen3-14b` (a KServe v1 `InferenceService`, not the MaaS one) |
+| `kv-ladder-bench` | `kv-ladder-router` — **currently `Ready=False`, two pods `Pending`** |
+
+The gateway only serves models that are registered with MaaS: a `MaaSModelRef`,
+plus a `MaaSAuthPolicy` entry and a `MaaSSubscription` entry naming them. Those
+six namespaces have none, so the models do not appear in `/v1/models` and the
+gateway will not route to them — a request naming one gets `403` or `404`, not a
+model that quietly does not exist.
+
+Two practical consequences:
+
+- If you want one of those models, it is a change request against
+  `demo/install/overlays/rhgaudi3s2/models-access.yaml`, not something you can do
+  from your own namespace.
+- Do **not** scale or delete anything in those namespaces to free a card. They
+  belong to other people's work, and `kv-ladder-bench` is already in a bad state.
+  Ask before touching.
+
+### 4.4 There are no embeddings, and this is not a configuration mistake
+
+If your plan is RAG, read this before you build it. The gateway exposes a **fixed
+list of paths**, generated per model by the platform from the `LLMInferenceService`:
+
+```
+/v1/chat/completions        /v1/completions
+/v1/responses               /v1/messages
+/v1/models   /v1/subscriptions   /v1/api-keys   /maas-api
+```
+
+`/v1/embeddings` is not on that list, nor is `/v1/rerank` or `/v1/score`. Measured
+2026-12-18 against two models: all three return `404` with
+`{"detail":"Not Found"}` — a *route* miss, which looks different from the
+empty-bodied `404` you get for a bad model id (§6.2).
+
+Two embedding models do exist on the cluster, and neither is yours to call:
+
+| Where | What | Why it does not help you |
+|---|---|---|
+| `ai-models/bakeoff-llm-d-sc` | `nomic-embed-text-v1.5`, in `/models` | A private dependency of the **classifier**. Not a service, no endpoint, no route |
+| `rhxintel-loan/granite-embedding-125m` | KServe v1, Service on `:80` | Another team's namespace, no `MaaSModelRef`, so no gateway route, no key, no quota accounting |
+
+**So: embeddings require their own deployment.** Run an embedding server in your
+own namespace and call it directly — it costs no Gaudi card, and a 125M-parameter
+embedding model is a CPU workload. Use the gateway for generation only. Do not
+assume a future RHOAI upgrade closes this: adding a path means changing the
+route generation, not adding a model.
+
+If you want the in-cluster `rhxintel-loan` embedding service, that is an
+agreement with that team plus a network policy — not something this gateway can
+front.
+
+### 4.5 The coding path is direct, and it has to be
+
+`qwen3-coder-30b-a3b-maas` is deployed and callable, but **nothing will route to
+it for you.** The selector map in §4.2 has four labels and none of them is CODE.
+This is a measured conclusion, not an unfinished feature:
+
+- The classifier has three built-ins (`complexity`, `cost`, `sensitivity`) and
+  **none is about domain**. A CODE taxonomy can be defined as a JSON file and it
+  loads and classifies — but on eight prompts it scored a median margin of
+  **0.030**, against **0.99–1.14** for the shipped complexity classifier. It
+  labelled *"summarize this document in three bullets"* as CODE. Doubling the
+  anchors made it *worse* (one prompt decided by `0.001`).
+- The reason is structural: cosine similarity between a short prompt and a bank
+  of anchors measures how *generic* the prompt is, not its domain. The failure
+  does not improve with tuning.
+- The map is **one label per request**, so a CODE tier would be mutually
+  exclusive with SIMPLE/MEDIUM/COMPLEX/REASONING — it would cost you the
+  complexity dimension that currently separates the 3B from the 14B.
+
+And you cannot pin a model through Praxis: `auto_route` overwrites the body
+`model` before forwarding. Through Praxis, everything lands on the tier the
+classifier chose.
+
+**What to do instead** — decide in the client, where you have facts the
+classifier does not:
+
+```python
+# Deterministic, testable, no margins involved.
+CODE_MARKERS = ("```", "Traceback (most recent call last)", "def ", "func ",
+                "SELECT ", "package ", ".py", ".go", ".ts", "stack trace")
+
+def route(prompt):
+    if any(m in prompt for m in CODE_MARKERS):
+        return CODER, GATEWAY_URL          # direct, explicit model id
+    return PRAXIS_URL, None                # let the classifier pick the tier
+```
+
+That split is also the honest one: a request containing a stack trace is code
+work regardless of how complex it is, and you know that for free.
+
+If you want the *router* to learn CODE, that is a change request with a real
+price: a second classifier shim and a second header, routing on a label pair,
+plus a corpus of a few hundred prompts per label to prove it — and a redeploy of
+the scoring service, because the classifier is pinned by a pod env var and has
+no per-request override.
 
 ---
 
@@ -186,12 +318,27 @@ else needs the retry. Root cause and evidence:
 | `200` | — | Fine | — |
 | `401` | 23-byte text | No `Authorization` header | Send the key |
 | `403` | 23-byte text | Key rejected, or model not in your subscription | Check the key and the model id |
+| `400` | **JSON** | Prompt exceeds the model's context (§4) | Shorten the prompt, chunk it, or pick a bigger-context model |
 | `404` | **empty** | Model id is not fully qualified | Use `publishers/ai-models/models/<name>` |
 | `429` | `Too Many Requests` | Quota | Wait out the window |
 | `500` | `Internal Server Error.` | Idle/gateway fault | Retry (6.1) |
 
-`401`, `403` and `500` share the same 23-byte body. **Status is the only
-signal** — an alert keyed on one of them is blind to the others.
+Two things to notice in that table, both of which break naive clients:
+
+- **`401`, `403` and `500` share the same 23-byte body** (`Internal Server
+  Error.` for all three). Status is the only signal — an alert keyed on body text
+  cannot tell a missing key from an idle fault.
+- **`400` is the only error with a parseable body.** Everything else is plain
+  text or empty. So the one case where the server tells you *why* is the one you
+  are least likely to code for:
+
+```json
+{"error":{"message":"This model's maximum context length is 4096 tokens.
+ However, you requested 16 output tokens and 6017 input tokens..."}}
+```
+
+Treat `400` as a **request-shape** error and do not retry it; a retry sends the
+same oversized prompt and fails identically.
 
 ### 6.3 The thinking model needs different handling
 
@@ -238,6 +385,11 @@ State these to your stakeholders before they plan around them.
   An upgrade to RHOAI 3.6 is planned and will change the data plane under the
   gateway; read `install/UPGRADE-3.6.md` before you build anything that assumes
   today's behaviour survives.
+- **Generation only.** No embeddings, no reranking, no scoring (§4.4). If your
+  design needs a vector store, the embedding half is your deployment.
+- **Only four of seven models are reachable by the router.** `qwen25-3b`,
+  `qwen3-14b` (x2 labels), `qwen3-30b-thinking`, and granite as the fallback. The
+  coder, the vision model and the CPU granite are explicit-call-only (§4.5).
 
 ---
 
@@ -276,6 +428,7 @@ oc diff -k demo/install/overlays/rhgaudi3s2     # must be empty
 | `demo/SCALE-TESTS.md` | Concurrency, capacity, and the levers that move them |
 | `demo/install/UPGRADE-3.6.md` | The pending platform move and what it breaks |
 | `demo/quality/README.md` | Model-quality suite: does each model do what its name claims |
+| `install/overlays/rhgaudi3s2/evidence/2026-12-17-llmd-sc-code-path.md` | The measurement behind §4.5: why the classifier cannot route code |
 | `demo/HANDOFF-codex-video.md` | The demo console and video brief (a different audience) |
 
 Corrections belong in this file, not in a chat message. **Stamp the date on every
@@ -297,9 +450,14 @@ So you can tell a measured statement from a plausible one.
 | Missing key → 401, bad key → 403 | same endpoint, two header variants |
 | Laptop needs no Host gymnastics | `oc port-forward` + `curl -sk https://127.0.0.1:18443` → 401/200 |
 | Idle 500 clears on retry | first call 500 in 1.07 s, next three 200 |
+| Context limits in §4 | read from the running pods' `max-model-len` / `max-num-seqs`, not the model cards |
+| granite Gaudi stops at 4,096 | 2,689-token prompt → 200; ~6,000-token prompt → 400 with a JSON body |
+| granite CPU allows 8,192 | twice its Gaudi twin, same weights — the paradox in §4.1 |
+| qwen3-14b answers at 15,630 tokens | 400× the test document, `prompt_tokens: 15630`, correct answer |
+| Only `400` has a JSON body | compared all six error responses byte for byte |
 | Quotas 120/1m and 1e8/1h | `oc -n models-as-a-service get maassubscription -o json` |
 | Access is `system:authenticated` | `oc get maasauthpolicy maas-demo-access -o json` |
 | Card budget 6 of 8 held | gateway handoff + `oc` node allocatable |
 
 Everything about *model quality* is deliberately absent here — that is what
-`demo/quality/` is for, and it has not been run yet.
+`demo/quality/` is for: sixteen asserted claims, 16/16 on 2026-12-18.

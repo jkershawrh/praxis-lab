@@ -1,0 +1,8 @@
+{
+  "case": "granite-cpu.context.8192",
+  "model": "granite-31-8b-cpu-maas",
+  "http": 200,
+  "seconds": 3.75,
+  "proves": "the CPU copy of the same weights accepts the prompt its Gaudi twin rejects \u2014 the \u00a74.1 paradox, in one assertion",
+  "raw": "{\"id\":\"chatcmpl-ba871e5c-79ae-42f1-bf7d-e38ce55eacd4\",\"object\":\"chat.completion\",\"created\":1797628775,\"model\":\"granite-31-8b-cpu-maas\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"QUIET-7\",\"refusal\":null,\"annotations\":null,\"audio\":null,\"function_call\":null,\"reasoning\":null},\"logprobs\":null,\"finish_reason\":\"stop\",\"stop_reason\":null,\"token_ids\":null,\"routed_experts\":null}],\"service_tier\":null,\"system_fingerprint\":\"vllm-0.24.0+rhaiv.9-01a5dc0d\",\"usage\":{\"prompt_tokens\":5335,\"total_tokens\":5340,\"completion_tokens\":5,\"prompt_tokens_details\":null},\"prompt_logprobs\":null,\"prompt_token_ids\":null,\"prompt_text\":null,\"kv_transfer_params\":null}"
+}

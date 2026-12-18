@@ -49,6 +49,20 @@ metres. In 2022 the array was upgraded with a new correlator built by Ferrant
 Systems.
 """
 
+
+def long_doc(reps):
+    """DOC repeated, with the question at the end.
+
+    36 reps is about 6,000 prompt tokens: above granite-on-Gaudi's 4,096 limit
+    and below granite-on-CPU's 8,192. That window is what makes the two context
+    cases falsifiable — the same prompt must fail on one and pass on the other.
+    """
+    return (
+        "Read the document and answer with the survey name only.\n\n"
+        + DOC * reps
+        + "\nQuestion: what is the name of the primary survey?"
+    )
+
 CASES = [
     # --- conformance: do they follow a tight instruction at all? ---
     dict(
@@ -135,6 +149,31 @@ CASES = [
         check=("contains", "QUIET-7"),
         proves="the context window is usable past a few pages (~3k tokens)",
     ),
+    # --- context limits: the numbers in the handoff, asserted ---
+    dict(
+        name="granite-gaudi.context.400",
+        model="granite-31-8b-maas",
+        prompt=long_doc(36),
+        max_tokens=16,
+        timeout=180,
+        check=("code_with", (400, "context length")),
+        proves=(
+            "granite on Gaudi refuses ~6k tokens at 4,096 with a JSON body, not a "
+            "hang or a truncated answer"
+        ),
+    ),
+    dict(
+        name="granite-cpu.context.8192",
+        model="granite-31-8b-cpu-maas",
+        prompt=long_doc(36),
+        max_tokens=16,
+        timeout=300,
+        check=("contains", "QUIET-7"),
+        proves=(
+            "the CPU copy of the same weights accepts the prompt its Gaudi twin "
+            "rejects — the §4.1 paradox, in one assertion"
+        ),
+    ),
     dict(
         name="qwen3-14b.nocontradict",
         model="qwen3-14b-maas",
@@ -183,6 +222,19 @@ CASES = [
         short_id=True,
         check=("code", 404),
         proves="the fully-qualified-id rule still holds (a change here breaks clients)",
+    ),
+    dict(
+        name="platform.no-embeddings.404",
+        model="qwen25-3b-maas",
+        prompt="hello world",
+        embeddings=True,
+        path="/v1/embeddings",
+        max_tokens=4,
+        check=("code_with", (404, "Not Found")),
+        proves=(
+            "the gateway still exposes no embedding route — if this ever returns "
+            "200, someone added the path and RAG through the gateway became possible"
+        ),
     ),
 ]
 
@@ -269,6 +321,8 @@ def build_body(case):
                 "image_url": {"url": "data:image/png;base64," + case["image"]},
             },
         ]
+    if case.get("embeddings"):
+        return {"model": model, "input": "hello world"}
     return {
         "model": model,
         "messages": [{"role": "user", "content": content}],
@@ -295,6 +349,14 @@ def evaluate(case, code, body):
 
     if kind == "code":
         return code == want, f"HTTP {code}"
+
+    if kind == "code_with":
+        # A 400 for the wrong reason is a false pass: require the body to say why.
+        status, needle = want
+        return (
+            code == status and needle.lower() in body.lower(),
+            f"HTTP {code}: {body[:70]!r}",
+        )
 
     if code != 200:
         return False, f"HTTP {code}: {body[:70]!r}"
@@ -381,14 +443,14 @@ def main():
 
             # One internal retry: the gateway can 500 on a cold auth connection.
             code, body, dt = post(
-                args.port, "/v1/chat/completions", build_body(c), headers,
-                c.get("timeout", 120),
+                args.port, c.get("path", "/v1/chat/completions"),
+                build_body(c), headers, c.get("timeout", 120),
             )
             if code == 500:
                 time.sleep(0.5)
                 code, body, dt = post(
-                    args.port, "/v1/chat/completions", build_body(c), headers,
-                    c.get("timeout", 120),
+                    args.port, c.get("path", "/v1/chat/completions"),
+                    build_body(c), headers, c.get("timeout", 120),
                 )
 
             ok, detail = evaluate(c, code, body)

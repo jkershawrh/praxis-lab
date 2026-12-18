@@ -2,7 +2,7 @@
   "case": "qwen25-3b.instruction",
   "model": "qwen25-3b-maas",
   "http": 200,
-  "seconds": 1.25,
+  "seconds": 1.23,
   "proves": "a small CPU model can follow a strict output-format instruction",
-  "raw": "{\"id\":\"chatcmpl-1c9f7dac-6bee-40d6-98c1-0343bae0bba9\",\"object\":\"chat.completion\",\"created\":1797624730,\"model\":\"qwen25-3b-maas\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"OK\",\"refusal\":null,\"annotations\":null,\"audio\":null,\"function_call\":null,\"reasoning\":null},\"logprobs\":null,\"finish_reason\":\"stop\",\"stop_reason\":null,\"token_ids\":null,\"routed_experts\":null}],\"service_tier\":null,\"system_fingerprint\":\"vllm-0.24.0+rhaiv.9-2215759f\",\"usage\":{\"prompt_tokens\":39,\"total_tokens\":41,\"completion_tokens\":2,\"prompt_tokens_details\":null},\"prompt_logprobs\":null,\"prompt_token_ids\":null,\"prompt_text\":null,\"kv_transfer_params\":null}"
+  "raw": "{\"id\":\"chatcmpl-6c87739b-80b0-4917-8fb4-04b675dc30c4\",\"object\":\"chat.completion\",\"created\":1797628723,\"model\":\"qwen25-3b-maas\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"OK\",\"refusal\":null,\"annotations\":null,\"audio\":null,\"function_call\":null,\"reasoning\":null},\"logprobs\":null,\"finish_reason\":\"stop\",\"stop_reason\":null,\"token_ids\":null,\"routed_experts\":null}],\"service_tier\":null,\"system_fingerprint\":\"vllm-0.24.0+rhaiv.9-2215759f\",\"usage\":{\"prompt_tokens\":39,\"total_tokens\":41,\"completion_tokens\":2,\"prompt_tokens_details\":null},\"prompt_logprobs\":null,\"prompt_token_ids\":null,\"prompt_text\":null,\"kv_transfer_params\":null}"
 }

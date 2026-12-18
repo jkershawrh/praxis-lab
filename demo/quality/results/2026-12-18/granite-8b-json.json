@@ -2,7 +2,7 @@
   "case": "granite-8b.json",
   "model": "granite-31-8b-maas",
   "http": 200,
-  "seconds": 1.41,
+  "seconds": 1.69,
   "proves": "structured output: usable for tool/function-calling pipelines",
-  "raw": "{\"id\":\"chatcmpl-f8dffd74-d46d-425b-bf6c-d9678e91eaae\",\"object\":\"chat.completion\",\"created\":1797624732,\"model\":\"granite-31-8b-maas\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"{\\n  \\\"city\\\": \\\"Lisbon\\\",\\n  \\\"country\\\": \\\"Portugal\\\"\\n}\",\"refusal\":null,\"annotations\":null,\"audio\":null,\"function_call\":null,\"reasoning\":null},\"logprobs\":null,\"finish_reason\":\"stop\",\"stop_reason\":null,\"token_ids\":null,\"routed_experts\":null}],\"service_tier\":null,\"system_fingerprint\":\"vllm-0.24.0+rhaiv.2-7aa523df\",\"usage\":{\"prompt_tokens\":117,\"total_tokens\":138,\"completion_tokens\":21,\"prompt_tokens_details\":null},\"prompt_logprobs\":null,\"prompt_token_ids\":null,\"prompt_text\":null,\"kv_transfer_params\":null}"
+  "raw": "{\"id\":\"chatcmpl-06e6c4e5-ac00-417e-88ca-0286e2739e89\",\"object\":\"chat.completion\",\"created\":1797628725,\"model\":\"granite-31-8b-maas\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"{\\n  \\\"city\\\": \\\"Lisbon\\\",\\n  \\\"country\\\": \\\"Portugal\\\"\\n}\",\"refusal\":null,\"annotations\":null,\"audio\":null,\"function_call\":null,\"reasoning\":null},\"logprobs\":null,\"finish_reason\":\"stop\",\"stop_reason\":null,\"token_ids\":null,\"routed_experts\":null}],\"service_tier\":null,\"system_fingerprint\":\"vllm-0.24.0+rhaiv.2-7aa523df\",\"usage\":{\"prompt_tokens\":117,\"total_tokens\":138,\"completion_tokens\":21,\"prompt_tokens_details\":null},\"prompt_logprobs\":null,\"prompt_token_ids\":null,\"prompt_text\":null,\"kv_transfer_params\":null}"
 }

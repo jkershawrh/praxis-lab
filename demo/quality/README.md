@@ -1,7 +1,7 @@
 # Model-quality suite
 
 Does each model do what its name claims, through the gateway a team actually
-calls? Thirteen cases, ~60 s of wall clock, read-only.
+calls? Sixteen cases, ~60 s of wall clock, read-only.
 
 ```sh
 export KUBECONFIG=~/.kube/config-rhgaudi3s2
@@ -32,7 +32,7 @@ acceptance data and add the cases here.
 
 ## Baseline, 2026-12-18
 
-13/13 passed, first run, no retries needed. Raw responses in `results/2026-12-18/`.
+16/16 passed, no retries needed. Raw responses in `results/2026-12-18/`.
 
 | Case | Model | HTTP | Wall | What it proved |
 |---|---|---|---|---|
@@ -44,11 +44,14 @@ acceptance data and add the cases here.
 | `qwen3-thinking.reasoning` | qwen3-30b-thinking | 200 | **43.57 s** | induction proof, 2,726 chars of `reasoning`, 1,525 completion tokens |
 | `qwen3-14b.faithfulness` | qwen3-14b | 200 | 1.44 s | used the supplied document, not its prior |
 | `qwen3-14b.needle` | qwen3-14b | 200 | 2.06 s | found the planted fact at ~3k tokens of context |
-| `qwen3-14b.nocontradict` | qwen3-14b | 200 | 1.46 s | sourced the year from the text |
+| `granite-gaudi.context.400` | granite-31-8b | **400** | 1.13 s | refused ~6k tokens at 4,096, JSON body naming the limit |
+| `granite-cpu.context.8192` | granite-31-8b-cpu | 200 | 3.75 s | accepted the prompt its Gaudi twin rejected |
+| `qwen3-14b.nocontradict` | qwen3-14b | 200 | 1.45 s | sourced the year from the text |
 | `qwen3-vl.vision-path` | qwen3-vl-8b | 200 | 1.23 s | multimodal request path works end to end |
 | `platform.no-key.401` | — | **401** | 1.03 s | auth enforced, missing header |
 | `platform.bad-key.403` | — | **403** | 0.88 s | rejected key distinguishable |
-| `platform.short-id.404` | — | **404** | 1.04 s | fully-qualified-id rule holds |
+| `platform.short-id.404` | — | **404** | 0.93 s | fully-qualified-id rule holds |
+| `platform.no-embeddings.404` | — | **404** | 1.16 s | no embedding route exists — RAG is not possible through the gateway |
 
 Reading it:
 
@@ -56,11 +59,21 @@ Reading it:
   four-token reply. Prompt processing dominates at this size; the card buys
   decode throughput, not first-byte latency. Do not justify the Gaudi tier on
   short calls.
-- **The thinking model is the only slow one** at 43.6 s. Budget for it in
+- **The thinking model is the only slow one** at 41–44 s. Budget for it in
   timeouts and in UX; everything else is a 1–3 s call.
-- **Two of the three platform cases are status-code assertions**, not quality.
+- **The two granite copies disagree about context, and the suite pins both
+  sides.** The same ~6k-token prompt is a `400` on Gaudi (4,096) and a correct
+  answer on CPU (8,192). That is the §4.1 paradox in `../HANDOFF-teams.md`, and
+  it is the number most likely to break a real pipeline, because it only shows up
+  once inputs get long.
+- **The CPU context case was 17.2 s cold and 3.75 s warm.** If you benchmark
+  prompt processing on a CPU model, run it twice — the first call pays for a cold
+  KV cache and it is a 4.5x difference.
+- **Four of the six platform cases are status-code assertions**, not quality.
   They are here because a data-plane change (see `../install/UPGRADE-3.6.md`) can
-  break them silently while the models stay green.
+  break them silently while the models stay green. `no-embeddings.404` is the
+  inverse assertion: it passes while the route is *absent*, and turns red the day
+  someone adds it — which is the correct signal, not a regression.
 
 ## When a case fails
 
@@ -76,7 +89,9 @@ Reading it:
 ## Adding a case
 
 Append to `CASES` in `quality-suite.py`. `check` is one of `exact`, `contains`,
-`all`, `json`, `reasoning`, `nonempty`, `code`. Every case needs a `proves`
+`all`, `json`, `reasoning`, `nonempty`, `code`, `code_with`. `code_with`
+takes `(status, substring)` and exists so a `400` for the wrong reason cannot
+pass — assert the status *and* that the body says why. Every case needs a `proves`
 string — if you cannot write one in a sentence, the case is not worth having.
 
 Two rules, both learned the hard way on this cluster:
