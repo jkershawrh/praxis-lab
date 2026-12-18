@@ -91,8 +91,17 @@ spec:
             # small: one graded SIMPLE row in six across two consecutive runs,
             # and 0 in 30 in a dedicated probe. See
             # overlays/rhgaudi3s2/evidence/2026-12-17-selector-fidelity.md.
+            #
+            # VISION, CODE, LONG and XLONG are not the classifier's labels. The
+            # shim decides them structurally, because there is no honest
+            # semantic answer: a text classifier cannot see an image, a learned
+            # CODE taxonomy was measured at a 0.030 median margin (see
+            # overlays/rhgaudi3s2/evidence/2026-12-17-llmd-sc-code-path.md), and
+            # length is a property of the request, not of its difficulty. They
+            # are ordinary map keys here -- Praxis does not validate the label
+            # against a taxonomy, it looks it up and falls back to `else`.
             - name: PRAXIS_SEMANTIC_SELECTOR_MAP
-              value: SIMPLE=publishers/ai-models/models/qwen25-3b-maas,MEDIUM=publishers/ai-models/models/qwen3-14b-maas,COMPLEX=publishers/ai-models/models/qwen3-14b-maas,REASONING=publishers/ai-models/models/qwen3-30b-thinking-maas,else=publishers/ai-models/models/granite-31-8b-maas
+              value: SIMPLE=publishers/ai-models/models/qwen25-3b-maas,MEDIUM=publishers/ai-models/models/qwen3-14b-maas,COMPLEX=publishers/ai-models/models/qwen3-14b-maas,REASONING=publishers/ai-models/models/qwen3-30b-thinking-maas,VISION=publishers/ai-models/models/qwen3-vl-8b-maas,CODE=publishers/ai-models/models/qwen3-coder-30b-a3b-maas,LONG=publishers/ai-models/models/granite-31-8b-cpu-maas,XLONG=publishers/ai-models/models/qwen3-14b-maas,else=publishers/ai-models/models/granite-31-8b-maas
             - name: PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL
               value: publishers/ai-models/models/granite-31-8b-maas
             - name: PRAXIS_SEMANTIC_SELECTOR_ALLOW_PRIVATE

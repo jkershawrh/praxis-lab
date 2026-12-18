@@ -21,8 +21,8 @@ and the root `README.md` are the ones kept current.
 |---|---|
 | The environment is installable from git | `oc apply -k demo/install/overlays/rhgaudi3s2`; `oc diff -k` returns empty |
 | The tuned CPU config is version-controlled | `qwen-bind.yaml` + `qwen-limit.yaml`, not just `cpu-tune.sh` |
-| The full serving path is verified after a rebuild | `verify-e2e.sh` 5/5, model id read from the response |
-| The gateway shim image is digest-pinned | `:spike` → `sha256:a9e5544f…` (backlog fix, 2026-12-18), rolled and verified |
+| The full serving path is verified after a rebuild | `verify-e2e.sh` 6/6 (5/5 before 2026-12-18), model id read from the response |
+| The gateway shim image is digest-pinned | `:spike` → `sha256:16da2add…` (structural labels, 2026-12-18), rolled and verified; previously `sha256:a9e5544f…` (queue-size fix) |
 | Model pods never receive traffic while loading | readiness + startup probes on `/health`, 60 × 10 s |
 | The gateway is probed over HTTP, not TCP | `/ready` on `admin.metrics_address` (`0.0.0.0:9902`); `/healthy` for liveness; admin API stays on loopback |
 | The gateway exposes metrics at all | `/metrics` on 9902 — selector decisions + latency, the only internal signal the demo has |
@@ -457,12 +457,13 @@ PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=…/qwen25-3b-maas,MEDIUM=…/qwen3-14b-maas
 MAAS_API_KEY=<from Secret>
 ```
 
-**The map in that tenant is one revision behind `agma-spike`** as of
-2026-12-17: `qs-factory` renders the same `base/`, but it is a separate
+**The map in that tenant is two revisions behind `agma-spike`** as of
+2026-12-18: `qs-factory` renders the same `base/`, but it is a separate
 `oc apply -k demo/install/factory` and had not been re-applied when this line was
 written, so it still had `SIMPLE` + `else`. Until it is re-applied, a COMPLEX
-prompt in `qs-factory` still goes to the 8B, and the group would draw the wrong
-conclusion from it. The re-apply is one command and is the first item in the
+prompt in `qs-factory` still goes to the 8B, and the structural labels (CODE,
+VISION, LONG, XLONG) do not exist there — a code prompt falls to `else` and is
+answered by granite. The re-apply is one command and is the first item in the
 handoff list at the end of this file.
 
 Both branches were measured end to end through `port-forward` on that earlier
@@ -598,11 +599,20 @@ PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=publishers/ai-models/models/qwen25-3b-maas,M
 PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL=publishers/ai-models/models/granite-31-8b-maas
 ```
 
+**This is the map applied on `agma-spike` since 2026-12-18** (with the four
+structural labels added), **not a suggestion**; `oc diff -k` is clean. It is
+graded in `overlays/rhgaudi3s2/evidence/2026-12-17-routing-matrix.md` and
+`.../2026-12-18-seven-model-routing.md`. `qs-factory` renders the same `base/`
+but is a separate `oc apply -k demo/install/factory` — re-apply it there before
+assuming it matches:
+
+```
+PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=publishers/ai-models/models/qwen25-3b-maas,MEDIUM=publishers/ai-models/models/qwen3-14b-maas,COMPLEX=publishers/ai-models/models/qwen3-14b-maas,REASONING=publishers/ai-models/models/qwen3-30b-thinking-maas,CODE=publishers/ai-models/models/qwen3-coder-30b-a3b-maas,VISION=publishers/ai-models/models/qwen3-vl-8b-maas,LONG=publishers/ai-models/models/granite-31-8b-cpu-maas,XLONG=publishers/ai-models/models/qwen3-14b-maas,else=publishers/ai-models/models/granite-31-8b-maas
+PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL=publishers/ai-models/models/granite-31-8b-maas
+```
+
 Names use the publisher-path form — the same string `x-gateway-model-name`
-returns, and the form the gateway routes match. **This is the map now applied**
-on **both tenants** (`agma-spike` and `qs-factory`, 2026-12-17), not a
-suggestion; `oc diff -k` is clean on both trees. It is graded in
-`overlays/rhgaudi3s2/evidence/2026-12-17-routing-matrix.md`:
+returns, and the form the gateway routes match.
 
 | tier | model | why this and not the alternative |
 |---|---|---|
@@ -610,6 +620,10 @@ suggestion; `oc diff -k` is clean on both trees. It is graded in
 | MEDIUM | `qwen3-14b-maas` | 59–62 tok/s — the fastest model here, on one card |
 | COMPLEX | `qwen3-14b-maas` | the coder was the first choice and lost on evidence: the classifier labels *complexity*, not *domain*, so complex prose would have been misfiled onto a code-tuned model. The 14B is the strongest general model on the node |
 | REASONING | `qwen3-30b-thinking-maas` | the only model that reasons before answering, and the only tier where a slow answer is the point. See the three costs below |
+| CODE | `qwen3-coder-30b-a3b-maas` | structural, not semantic: code *shape* in the prompt (fenced blocks, tracebacks, `def`/`import`, SQL, "write … a function"). A learned CODE taxonomy scored a 0.030 median margin and labelled *summarise this document* as CODE — see `.../2026-12-17-llmd-sc-code-path.md`. Wins over REASONING by design: a traceback is code work regardless of difficulty |
+| VISION | `qwen3-vl-8b-maas` | structural: an image part in the request. No text classifier can see one |
+| LONG | `granite-31-8b-cpu-maas` | structural: a SIMPLE prompt past ~3,500 estimated tokens — too big for the 4,096 tiers, inside the CPU model's 8,192. Costs no card |
+| XLONG | `qwen3-14b-maas` | past ~7,000 estimated tokens the CPU model cannot hold it either; the 16,384 tier can |
 | VAGUE | — | does not occur. Gibberish scores SIMPLE 0.987, so `else` carries only the degraded path plus a rare classifier-timeout trickle |
 
 **SIMPLE is a cost lane, and the classifier puts real work in it.** The same
@@ -649,7 +663,7 @@ Three things this table used to get wrong, all corrected by measurement:
 
 **REASONING is on the thinking 30B, with three costs that are part of the
 deal.** Decided 2026-12-17, applied to `agma-spike` the same day; the canary
-green 5/5 with that row on `qwen3-30b-thinking-maas`. The costs are all measured,
+green 5/5 with that row on `qwen3-30b-thinking-maas` (6/6 since the CODE row). The costs are all measured,
 and a group using this tier should be told all three:
 
 | cost | measurement | what it means for a client |
@@ -809,7 +823,9 @@ record.**
 **1. ~~Re-apply `qs-factory` so its map matches `agma-spike`.~~ Done 2026-12-17.**
 It rendered the same `base/` but was applied separately and had been one revision
 behind; `oc apply -k demo/install/factory` brought it level, `oc diff -k` on that
-tree is now clean (0 changed lines), and both tenants report the five-entry map.
+tree was clean (0 changed lines) and both tenants reported the five-entry map at
+the time. Since 2026-12-18 `agma-spike` runs the nine-entry map and `qs-factory`
+has not been re-applied.
 Verified end to end in `qs-factory` itself, not just in the demo tenant.
 
 **2. ~~Decide where the fallback's second card goes.~~ Done and applied
@@ -882,6 +898,24 @@ on the 14B is applied and measured, and 16 parallel requests complete in 2.9 s
 wall because of it.
 
 ## Verification
+
+### 2026-12-18, all seven models routed (live, `agma-spike`)
+
+- Shim rebuilt (`classify-shim-6`, Complete) and the digest in the overlay bumped:
+  `sha256:a9e5544f…` → `sha256:16da2add…`.
+- `oc diff -k` showed exactly four objects before applying: `praxis-single`
+  (map), `praxis-e2e` CronJob (four `*_MODEL` env), and the two ConfigMaps
+  (`praxis-demo-config` comment, `praxis-e2e-script` canary).
+- Both rollouts clean; `oc diff -k` afterwards → **0 changed lines**. No model
+  pod restarted, no card consumed.
+- Canary → `OK: 6 of 6 routed as configured`, including the new CODE row landing
+  on `qwen3-coder-30b-a3b-maas`.
+- VISION / LONG / XLONG probed through `port-forward`: `qwen3-vl-8b-maas`,
+  `granite-31-8b-cpu-maas`, `qwen3-14b-maas` — read from the response `model`.
+- Full record: `overlays/rhgaudi3s2/evidence/2026-12-18-seven-model-routing.md`.
+- **`qs-factory` was NOT re-applied.** It is two map revisions behind and runs
+  the old shim digest; the combination is safe but the new labels are inert
+  there until `oc apply -k demo/install/factory` runs.
 
 ### 2026-12-17, REASONING tier applied to both tenants (live)
 

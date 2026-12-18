@@ -30,6 +30,13 @@
 #                 used here -- see the note above `run`.
 #   ACCEL_MODEL   model every other branch must resolve to
 #
+# VISION, CODE, LONG and XLONG are structural labels: the shim decides them
+# without asking the classifier. They are asserted here like any other label,
+# because the failure mode is the same -- the map and the shim disagreeing.
+# Only CODE gets its own row: a VISION row needs a real image and the VL model,
+# and the LONG/XLONG rows would upload ~15 KB of prompt on every scheduled run,
+# so both are covered by ../quality/quality-suite.py instead.
+#
 # All are set in the CronJob's env and must match PRAXIS_SEMANTIC_SELECTOR_MAP
 # on the deployment. If someone changes the selector map, this check fails —
 # which is the intended signal, not a false alarm.
@@ -43,6 +50,10 @@ ACCEL_MODEL=${ACCEL_MODEL:-granite-31-8b-maas}
 MEDIUM_MODEL=${MEDIUM_MODEL:-$ACCEL_MODEL}
 COMPLEX_MODEL=${COMPLEX_MODEL:-$ACCEL_MODEL}
 REASONING_MODEL=${REASONING_MODEL:-$ACCEL_MODEL}
+CODE_MODEL=${CODE_MODEL:-$ACCEL_MODEL}
+VISION_MODEL=${VISION_MODEL:-$ACCEL_MODEL}
+LONG_MODEL=${LONG_MODEL:-$ACCEL_MODEL}
+XLONG_MODEL=${XLONG_MODEL:-$ACCEL_MODEL}
 failures=0
 
 label_of() {
@@ -100,6 +111,10 @@ run() {
     MEDIUM)    expected=$MEDIUM_MODEL ;;
     COMPLEX)   expected=$COMPLEX_MODEL ;;
     REASONING) expected=$REASONING_MODEL ;;
+    CODE)      expected=$CODE_MODEL ;;
+    VISION)    expected=$VISION_MODEL ;;
+    LONG)      expected=$LONG_MODEL ;;
+    XLONG)     expected=$XLONG_MODEL ;;
     *)         expected=$ACCEL_MODEL ;;
   esac
 
@@ -146,18 +161,21 @@ fi
 echo "prompt                                       label      http/time              model                  answer"
 
 run SIMPLE    "What is the capital of Portugal?"
-run MEDIUM    "Write a Python function that reads a CSV file and returns the total of one column."
+# Not "Write a Python function that..." -- that is code now, and would be
+# labelled CODE. Same instruction, without the artefact word.
+run MEDIUM    "Read a CSV file and return the total of one column."
 run COMPLEX   "Design a microservices architecture for an online store with inventory, orders and payments."
 # 256, not 24: see the note on `run`. The prompt is short enough that the
 # thinking model reaches a real answer inside its own budget, but this script
 # does not require that -- only the label and the model are asserted.
 run REASONING "Prove by induction that the sum of 1 to n equals n(n+1)/2." 256
+run CODE      "Refactor this SELECT id FROM users WHERE active = 1 query."
 run VAGUE     "Summarise the tradeoffs of batching requests at the gateway."
 
 if [ "$ASSERT" = "1" ]; then
   if [ "$failures" -gt 0 ]; then
-    echo "FAILED: $failures of 5 checks"
+    echo "FAILED: $failures of 6 checks"
     exit 1
   fi
-  echo "OK: 5 of 5 routed as configured"
+  echo "OK: 6 of 6 routed as configured"
 fi

@@ -77,12 +77,14 @@ filter_chains:
         mode: auto_route
         header: X-Gateway-Model-Name
 
-  # 2. Route on the selected id. Only the CPU model needs a header-qualified
-  #    rule; every other label and a missing stamp take the accelerator cluster.
-  #    That cluster rule is deliberately coarse: both clusters point at the same
-  #    Service, and the 8B-vs-14B distinction is carried by the body model, not
-  #    by the endpoint. A missing header is the degraded path, and it degrades
-  #    toward the cluster that can serve anything.
+  # 2. Route on the selected id. The split is a *timeout* split, not a
+  #    destination split: both clusters are the same Service, differing only in
+  #    read_timeout_ms (60 s vs 180 s). Only qwen25-3b -- the one target with a
+  #    4k window and short calls -- takes the 60 s budget. Every other label
+  #    takes 180 s, including the CPU granite reached through LONG, because a
+  #    long prompt on a CPU model can be slow to prefilling and then slow to
+  #    generate. A missing header is the degraded path, and it degrades toward
+  #    the cluster with the most headroom.
   - name: model-routing
     filters:
       - filter: router

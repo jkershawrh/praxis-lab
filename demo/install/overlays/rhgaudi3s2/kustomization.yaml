@@ -28,7 +28,7 @@ images:
     digest: sha256:5450db6a5aa8de2e2192faf8ab9147cdfac237d9fcf13611d8a0bf502a0fe1c9
   - name: classify-shim
     newName: image-registry.openshift-image-registry.svc:5000/agma-spike/classify-shim
-    digest: sha256:a9e5544ffeb6de6ca6b0ffd6ccf5d54904a90fc6d16a86ce26253ddcf425b3d6
+    digest: sha256:16da2add4f153b2b7436a52014b32c4ebbde0bd1f19c9c1f73579fc61ca6e646
 
 patches:
   - path: qwen-bind.yaml

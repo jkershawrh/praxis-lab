@@ -86,6 +86,19 @@ spec:
                 #     proof is not cut at the timeout.
                 - name: REASONING_MODEL
                   value: qwen3-30b-thinking-maas
+                # Structural labels, decided by the shim without the classifier
+                # (VISION = an image part, CODE = code structure, LONG/XLONG =
+                # length past a 4k/8k window). Listed here for the same reason
+                # as the four above: the canary fails when the map and the shim
+                # disagree, and that is the signal, not a false alarm.
+                - name: CODE_MODEL
+                  value: qwen3-coder-30b-a3b-maas
+                - name: VISION_MODEL
+                  value: qwen3-vl-8b-maas
+                - name: LONG_MODEL
+                  value: granite-31-8b-cpu-maas
+                - name: XLONG_MODEL
+                  value: qwen3-14b-maas
               resources:
                 requests:
                   cpu: 50m

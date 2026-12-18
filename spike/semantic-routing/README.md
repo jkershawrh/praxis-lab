@@ -172,7 +172,7 @@ Digests used:
 
 | Image | Digest |
 |-------|--------|
-| `classify-shim:spike` | `sha256:a9e5544ffeb6de6ca6b0ffd6ccf5d54904a90fc6d16a86ce26253ddcf425b3d6` |
+| `classify-shim:spike` | `sha256:16da2add4f153b2b7436a52014b32c4ebbde0bd1f19c9c1f73579fc61ca6e646` (structural labels, 2026-12-18; superseded `sha256:a9e5544f…`) |
 | Praxis 0.14.0, stock (policy stage) | `sha256:62bdf736829d8f2855c0a84bd1f80680aac379a263838835383cde8a56dfaedb` |
 | Praxis 0.14.0 + `http-callout-filter` (ingress) | `sha256:831b08656d4869aab3c4b7f77441be79ae26a390986f47b61118589143bf2dbf` |
 | upstream `main` + `semantic-http-selector` (one hop) | `sha256:5450db6a5aa8de2e2192faf8ab9147cdfac237d9fcf13611d8a0bf502a0fe1c9` |

@@ -54,7 +54,7 @@ classifier still returns four labels; the map simply collapses three of them
 onto one model. Widening out is mostly an env change — but not entirely: the
 `REASONING` tier also needs a longer upstream timeout and a client that reads
 `message.reasoning`, because a thinking model with a small budget returns
-`content: null`. That is what "The five-tier map, as applied" records, and it is
+`content: null`. That is what "The nine-entry map, as applied" records, and it is
 why the widening was graded rather than assumed.
 
 ## The chain
@@ -226,7 +226,7 @@ Files:
 | `install/base/config/single.yaml` | gateway config: selection, routing, credential injection, `runtime.upstream_ca_file` (mounted into the pod as `single.yaml`) |
 | `verify-e2e.sh` | the run above: five prompts, prints label/model/latency. `ASSERT=1` makes it exit non-zero on a misroute; `install/base/cronjob-verify-e2e.yaml` runs it that way every 30 min |
 | `maas-access.yaml` | demo superset of the lab policy, adding one `modelRef` per list (not applied to the two-model shape) |
-| `install/overlays/rhgaudi3s2/models-*.yaml` | the five applied model definitions (14B, thinking 30B, coder, CPU 8B, vision 8B) — see "The five-tier map, as applied" |
+| `install/overlays/rhgaudi3s2/models-*.yaml` | the five applied model definitions (14B, thinking 30B, coder, CPU 8B, vision 8B) — see "The nine-entry map, as applied" |
 
 The selector map that goes with that config (baked into
 `install/base/praxis-single.yaml`, not the file). Two-model shape first, which is
@@ -238,20 +238,20 @@ PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=publishers/ai-models/models/qwen25-3b-maas,e
 PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL=publishers/ai-models/models/granite-31-8b-maas
 ```
 
-What `base/` actually carries since 2026-12-17, because both tenants render it
-and the five-entry map is the one that has been graded end to end:
+What `base/` actually carries since 2026-12-18, because both tenants render it
+and the nine-entry map is the one that has been graded end to end. The four
+right-most labels are decided structurally by the shim, not by the classifier:
 
 ```
-PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=…/qwen25-3b-maas,MEDIUM=…/qwen3-14b-maas,COMPLEX=…/qwen3-14b-maas,REASONING=…/qwen3-30b-thinking-maas,else=…/granite-31-8b-maas
+PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=…/qwen25-3b-maas,MEDIUM=…/qwen3-14b-maas,COMPLEX=…/qwen3-14b-maas,REASONING=…/qwen3-30b-thinking-maas,CODE=…/qwen3-coder-30b-a3b-maas,VISION=…/qwen3-vl-8b-maas,LONG=…/granite-31-8b-cpu-maas,XLONG=…/qwen3-14b-maas,else=…/granite-31-8b-maas
 ```
 
-`else` now carries only the degraded path — the shim never returns a vague label,
-even for gibberish, and REASONING has its own tier since 2026-12-17 — plus a
-small trickle of prompts whose classification missed praxis's 2 s budget. A
-client cannot pin a model, because `model_selection` runs in `auto_route` and
-overwrites the body `model`. Measured in
-`install/overlays/rhgaudi3s2/evidence/2026-12-17-routing-matrix.md` and
-`.../2026-12-17-selector-fidelity.md`.
+`else` still carries only the degraded path — the shim never returns a vague label,
+even for gibberish — plus a small trickle of prompts whose classification missed
+praxis's selector budget. A client cannot pin a model, because
+`model_selection` runs in `auto_route` and overwrites the body `model`. Measured
+in `install/overlays/rhgaudi3s2/evidence/2026-12-17-routing-matrix.md`,
+`.../2026-12-17-selector-fidelity.md`, and `.../2026-12-18-seven-model-routing.md`.
 
 Deployment is the install bundle:
 
@@ -287,12 +287,13 @@ oc exec -i -n agma-spike deploy/praxis-single -- \
 A healthy start logs `upstream_ca_file=Some("/etc/praxis-ca/service-ca.crt")`.
 `None` there means the gateway certificate will not verify.
 
-## The five-tier map, as applied
+## The nine-entry map, as applied
 
 The two-branch shape above is what this README walks through, and it is what the
-`base/` tree renders if you apply it without a host overlay. On `rhgaudi3s2` the
-overlay extends it to five entries, and that is the configuration that has been
-graded end to end (`install/overlays/rhgaudi3s2/evidence/2026-12-17-routing-matrix.md`):
+`base/` tree renders if you apply it without a host overlay. On `rhgaudi3s2`
+the overlay extends it to nine entries, and that is the configuration that has
+been graded end to end (`install/overlays/rhgaudi3s2/evidence/2026-12-17-routing-matrix.md`
+and `.../2026-12-18-seven-model-routing.md`):
 
 | Label | Model | Where |
 |---|---|---|
@@ -300,15 +301,21 @@ graded end to end (`install/overlays/rhgaudi3s2/evidence/2026-12-17-routing-matr
 | `MEDIUM` | `qwen3-14b-maas` | Intel accelerator, **two replicas** — 59–62 tok/s per stream |
 | `COMPLEX` | `qwen3-14b-maas` | the same two replicas; the classifier labels difficulty, not domain |
 | `REASONING` | `qwen3-30b-thinking-maas` | Intel accelerator — 30–70 s per answer, four concurrent slots |
+| `CODE` | `qwen3-coder-30b-a3b-maas` | structural: code shape in the prompt. Wins over REASONING by design |
+| `VISION` | `qwen3-vl-8b-maas` | structural: an image part. No text classifier can see one |
+| `LONG` | `granite-31-8b-cpu-maas` | structural: a SIMPLE prompt past ~3.5k estimated tokens |
+| `XLONG` | `qwen3-14b-maas` | past ~7k, too big for the CPU model as well |
 | `else` | `granite-31-8b-maas` | degraded path only: classifier unreachable, or a missing label. **One** replica |
 
-Four labels do **not** imply four models, and two labels sharing the 14B is a
+Nine labels do **not** imply nine models, and two labels sharing the 14B is a
 decision rather than an omission: `COMPLEX` does not mean "code", so sending it
-to `qwen3-coder-30b-a3b-maas` would misfile complex prose. The coder is deployed
-and reachable **by name at the gateway**, but nothing in the classifier routes to
-it — there is no CODE tier and a custom taxonomy is not trustworthy (margins of
-0.001–0.4 against the shipped classifier's 0.99–1.14; measured in
-`install/overlays/rhgaudi3s2/evidence/2026-12-17-llmd-sc-code-path.md`).
+to `qwen3-coder-30b-a3b-maas` would misfile complex prose — which is exactly why
+`CODE` is decided by structure in the shim and not by the classifier. A learned
+CODE taxonomy was measured and rejected (margins of 0.001–0.4 against the shipped
+classifier's 0.99–1.14; `install/overlays/rhgaudi3s2/evidence/2026-12-17-llmd-sc-code-path.md`).
+The rule that shipped matches fenced blocks, declarations, imports, tracebacks,
+SQL, `file.py:123` and "write … a function" — 19/19 on its corpus — and it
+leaves "fix the summary so it is under 100 words" with the classifier.
 
 Two consequences a reader of the numbers above needs:
 

@@ -198,14 +198,14 @@ grey-on-grey. Avoid scrolling during beats; everything important above the fold.
 | Demo namespace | `agma-spike` (no NetworkPolicies; `restricted` SCC) |
 | Praxis | `install/base/praxis-single.yaml`, Service `praxis-single:8080`, image `image-registry.openshift-image-registry.svc:5000/agma-spike/praxis-ai-semantic@sha256:5450db6a…` |
 | Praxis config | ConfigMap `praxis-demo-config` (generated from `install/base/config/single.yaml`), key **`single.yaml`** (args are `--config /etc/praxis/single.yaml`) |
-| Praxis env | `PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=…qwen25-3b-maas,MEDIUM=…qwen3-14b-maas,COMPLEX=…qwen3-14b-maas,REASONING=…qwen3-30b-thinking-maas,else=…granite-31-8b-maas` (changed 2026-12-17; this row previously recorded the two-branch map), `PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL=…granite-31-8b-maas`, `MAAS_API_KEY` from `secret/maas-api-key` |
+| Praxis env | `PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=…qwen25-3b-maas,MEDIUM=…qwen3-14b-maas,COMPLEX=…qwen3-14b-maas,REASONING=…qwen3-30b-thinking-maas,CODE=…qwen3-coder-30b-a3b-maas,VISION=…qwen3-vl-8b-maas,LONG=…granite-31-8b-cpu-maas,XLONG=…qwen3-14b-maas,else=…granite-31-8b-maas` (changed 2026-12-18; this row previously recorded the five-entry map), `PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL=…granite-31-8b-maas`, `MAAS_API_KEY` from `secret/maas-api-key` |
 | Praxis TLS | `runtime.upstream_ca_file: /etc/praxis-ca/service-ca.crt`, mounted from ConfigMap `openshift-service-ca.crt`; startup log must say `upstream_ca_file=Some(...)` |
 | Classifier | `deploy/classify-shim`, Service `classify-shim:8081`, `POST /classify`, gRPC target `bakeoff-llm-d-sc.ai-models.svc:50051` |
 | llm-d-sc | gRPC **only** (50051). No HTTP, no metrics endpoint — a UI cannot scrape it; its output is only visible via the shim's `ranked` array |
 | MaaS gateway | `maas-default-gateway-data-science-gateway-class.openshift-ingress.svc:443` — **443 only; 8443 hangs** (burned one 120s timeout already) |
 | MaaS key | Secret `agma-spike/maas-api-key`, key `MAAS_API_KEY`, subscription `maas-unlimited` (100,000,000 tok/1h since 2026-12-17; was 1,000,000) |
 | Quota scene | Subscription `maas-metered` exists: 120 tokens / 1m per model |
-| Models | six registered, all `Ready`: `qwen25-3b-maas` and `granite-31-8b-cpu-maas` (no accelerator request → CPU), and `granite-31-8b-maas`, `qwen3-14b-maas`, `qwen3-30b-thinking-maas`, `qwen3-coder-30b-a3b-maas` (1 × `habana.ai/gaudi` each). The router sends traffic to four of them; the coder and the CPU 8B are reachable **by name at the gateway** only |
+| Models | seven registered, all `Ready`: `qwen25-3b-maas` and `granite-31-8b-cpu-maas` (no accelerator request → CPU), and `granite-31-8b-maas`, `qwen3-14b-maas`, `qwen3-30b-thinking-maas`, `qwen3-coder-30b-a3b-maas`, `qwen3-vl-8b-maas` (1 × `habana.ai/gaudi` each). Since 2026-12-18 the router reaches all seven: CODE→coder, VISION→VL, LONG→CPU granite, XLONG→14B, alongside the four classifier tiers |
 | Accelerator capacity | 8 allocatable, **6 held** (granite ×1, 14B ×2, thinking 30B, coder, **vision 8B since 2026-12-18**), **2 free** — two free is the surge floor, so no seventh card without giving one up |
 
 Minting a key (must go through the gateway; `maas-api` directly 500s because
@@ -312,10 +312,11 @@ Rules:
   "p95", "throughput", or "production latency".
 - The 36× decode gap on identical weights is already recorded in
   `migration/latency-baseline.md`; you may cite that file, not invent a new one.
-- The **8B-vs-14B** distinction does not exist in this demo's two-branch map.
-  A 14B *is* deployed on `rhgaudi3s2` as `qwen3-14b-maas`, but only the
-  five-entry host map routes to it — the stock `base/` map does not. Do not
-  imply the two-branch demo is testing a 14B.
+- The **8B-vs-14B** distinction does not exist in the two-branch shape this
+  README walks through. A 14B *is* deployed on `rhgaudi3s2` as `qwen3-14b-maas`,
+  and the map that `base/` carries (nine entries since 2026-12-18) routes to it
+  for MEDIUM, COMPLEX and XLONG. Do not imply the two-branch narrative is
+  testing a 14B.
 
 Vocabulary: say **"Intel accelerator"** in prose. Do not name the product line,
 and do not mention NVIDIA or AMD anywhere.

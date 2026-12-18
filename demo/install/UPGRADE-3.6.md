@@ -370,10 +370,10 @@ oc -n agma-spike get deploy praxis-keepalive          # expect 0/0
 # 2. Measure the pre-upgrade numbers now, because RHCL 1.5 invalidates them.
 #    - idle probe: overlays/rhgaudi3s2/evidence/2026-12-17-idle-probe-manifest.yaml
 #      expect the 23-byte `Internal Server Error.` at some rate; record it
-#    - canary x2, 10 min apart: expect `OK: 5 of 5`
+#    - canary x2, 10 min apart: expect `OK: 6 of 6`
 #    - the 512 burst per demo/SCALE-TESTS.md: expect 512/512 labelled
 oc -n agma-spike create job --from=cronjob/praxis-e2e \
-  "praxis-preupgrade-$(date +%s)"                     # expect: OK: 5 of 5
+  "praxis-preupgrade-$(date +%s)"                     # expect: OK: 6 of 6
 ```
 
 Then, still before anything is approved:
@@ -474,7 +474,7 @@ Do not accept on "the pods came back". In order:
    failure this gate exists to catch.
 4. `oc -n ai-models get deploy` → every model `1/1`, `qwen3-14b` `2/2`, and
    **6 of 8 cards** allocated. Fewer than 6 means something did not come back.
-5. Canary twice, 10 minutes apart: `OK: 5 of 5 routed as configured`.
+5. Canary twice, 10 minutes apart: `OK: 6 of 6 routed as configured`.
 6. The 512-request burst per `demo/SCALE-TESTS.md`, expecting **512/512**
    labelled with the usual `chars=25` subtraction now moot (keepalive is at 0).
 7. The idle probe from `evidence/2026-12-17-idle-probe-manifest.yaml`, **with the

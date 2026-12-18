@@ -40,6 +40,13 @@ class OkResponse:
     request_id = "req-1"
 
 
+class ReasoningResponse:
+    status = app.classify_pb2.OK
+    ranked = [FakeSignal("REASONING", 0.93), FakeSignal("SIMPLE", 0.04)]
+    classifier_id = "fake"
+    request_id = "req-2"
+
+
 class RpcWithDetails(grpc.RpcError):
     def code(self):
         return "UNAVAILABLE"
@@ -53,10 +60,14 @@ class Stub:
 
     def __init__(self):
         self.mode = "ok"
+        self.calls = 0
 
     def Classify(self, request, timeout=None):  # noqa: N802 - gRPC naming
+        self.calls += 1
         if self.mode == "ok":
             return OkResponse()
+        if self.mode == "reasoning":
+            return ReasoningResponse()
         if self.mode == "rpc_with_code":
             raise RpcWithDetails()
         if self.mode == "rpc_without_code":
@@ -158,6 +169,107 @@ class ShimTest(unittest.TestCase):
     def test_health_endpoint(self):
         with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/readyz", timeout=5) as resp:
             self.assertEqual(resp.status, 200)
+
+    # --- structural gates: labels that no text classifier can produce ---
+
+    def test_image_routes_to_vision_without_calling_the_classifier(self):
+        self.stub.mode = "ok"
+        before = self.stub.calls
+        body = {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "what is this?"},
+                        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}},
+                    ],
+                }
+            ]
+        }
+        status, header, out = self.post(body)
+        self.assertEqual(status, 200)
+        self.assertEqual(header, "VISION")
+        self.assertEqual(out["label"], "VISION")
+        self.assertEqual(out["rule"], "image part present")
+        self.assertEqual(self.stub.calls, before, "an image is not a complexity question")
+
+    def test_image_with_no_text_still_routes_to_vision(self):
+        """The empty-text degradation must not swallow a vision request."""
+        body = {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [{"type": "image_url", "image_url": {"url": "data:x"}}],
+                }
+            ]
+        }
+        status, header, out = self.post(body)
+        self.assertEqual((status, header), (200, "VISION"))
+        self.assertFalse(out.get("degraded"))
+
+    def test_code_routes_to_code_without_calling_the_classifier(self):
+        self.stub.mode = "ok"
+        before = self.stub.calls
+        status, header, out = self.post(
+            self.chat('Debug this:\nTraceback (most recent call last):\n  File "a.py", line 3')
+        )
+        self.assertEqual((status, header), (200, "CODE"))
+        self.assertEqual(out["rule"], "traceback")
+        self.assertEqual(self.stub.calls, before)
+
+    def test_prose_is_not_code(self):
+        for prompt in (
+            "summarize this document in three bullets",
+            "draft an email to the vendor",
+            "design a fault-tolerant queue in Go",
+            "fix the summary so it is under 100 words",
+            "What did the class of 2019 do?",
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertIsNone(app.looks_like_code(prompt))
+
+    def test_code_detection_table(self):
+        """The corpus behind the rule. A change here is a routing change."""
+        should = (
+            "write a python function to retry an http call",
+            "fix the failing unit test in the auth module",
+            "implement a rate limiter class in Rust",
+            "write a regex that matches ISO dates",
+            "SELECT id, name FROM users WHERE active = 1",
+            "the build fails at auth/handler.go:88",
+            "```python\nprint(1)\n```",
+        )
+        for prompt in should:
+            with self.subTest(prompt=prompt):
+                self.assertIsNotNone(app.looks_like_code(prompt))
+
+    def test_long_narrow_context_prompt_becomes_long(self):
+        self.stub.mode = "ok"  # SIMPLE -> a 4,096-token target
+        prompt = "word " * 3000  # ~15,000 chars -> ~3,750 estimated tokens
+        status, header, out = self.post(self.chat(prompt))
+        self.assertEqual((status, header), (200, "LONG"))
+        self.assertEqual(out["classifier_label"], "SIMPLE")
+        self.assertGreaterEqual(out["estimated_tokens"], app.LONG_PROMPT_TOKENS)
+        self.assertLess(out["estimated_tokens"], app.WIDE_PROMPT_TOKENS)
+
+    def test_longer_prompt_escalates_past_the_cpu_model(self):
+        self.stub.mode = "ok"
+        prompt = "word " * 8000  # ~40,000 chars -> ~10,000 estimated tokens
+        status, header, out = self.post(self.chat(prompt))
+        self.assertEqual((status, header), (200, "XLONG"))
+        self.assertGreaterEqual(out["estimated_tokens"], app.WIDE_PROMPT_TOKENS)
+
+    def test_long_prompt_does_not_override_reasoning(self):
+        """Length disqualifies a small window; it does not make a prompt easy."""
+        self.stub.mode = "reasoning"
+        status, header, _ = self.post(self.chat("word " * 3000))
+        self.assertEqual((status, header), (200, "REASONING"))
+
+    def test_short_prompt_keeps_the_classifier_label(self):
+        self.stub.mode = "ok"
+        status, header, out = self.post(self.chat("What is the capital of Portugal?"))
+        self.assertEqual((status, header), (200, "SIMPLE"))
+        self.assertEqual(out["classifier_id"], "fake", "the classifier, not a rule, decided")
 
 
 if __name__ == "__main__":

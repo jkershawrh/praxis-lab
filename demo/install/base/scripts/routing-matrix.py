@@ -60,6 +60,11 @@ EXPECTED = {
     "MEDIUM": "qwen3-14b-maas",
     "COMPLEX": "qwen3-14b-maas",
     "REASONING": "qwen3-30b-thinking-maas",
+    # Structural labels: decided by the shim, not the classifier.
+    "CODE": "qwen3-coder-30b-a3b-maas",
+    "VISION": "qwen3-vl-8b-maas",
+    "LONG": "granite-31-8b-cpu-maas",
+    "XLONG": "qwen3-14b-maas",
 }
 FALLBACK_MODEL = "granite-31-8b-maas"  # PRAXIS_SEMANTIC_SELECTOR_DEFAULT_MODEL
 

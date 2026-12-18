@@ -158,6 +158,25 @@ failure appears only once real inputs arrive — never in a smoke test.
   header `x-gateway-model-name` to learn what answered. In-cluster only, and it
   is a demo path, not a supported API.
 
+The auto-select map (2026-12-18). **All seven models are reachable this way:**
+
+| Label | Model | Who decides |
+|---|---|---|
+| `SIMPLE` | `qwen25-3b-maas` | the complexity classifier |
+| `MEDIUM` | `qwen3-14b-maas` | the complexity classifier |
+| `COMPLEX` | `qwen3-14b-maas` | the complexity classifier |
+| `REASONING` | `qwen3-30b-thinking-maas` | the complexity classifier |
+| `CODE` | `qwen3-coder-30b-a3b-maas` | **the shim, structurally** — code in the prompt |
+| `VISION` | `qwen3-vl-8b-maas` | **the shim, structurally** — an image part |
+| `LONG` | `granite-31-8b-cpu-maas` | **the shim** — a SIMPLE prompt past ~3.5k estimated tokens |
+| `XLONG` | `qwen3-14b-maas` | **the shim** — past ~7k, too big for the CPU model too |
+| `else` | `granite-31-8b-maas` | nobody — classifier down, slow, or unsure |
+
+Four labels are the classifier's; four are decided before or after it by the
+shim, because a text classifier cannot see an image and cannot be trusted with
+code (§4.5). `else` is the fallback and also where a degraded classifier lands.
+
+
 ### 4.3 Everything else on the cluster is not yours to call
 
 `oc get inferenceservice -A` shows about a dozen more model servers. **None of
@@ -220,11 +239,12 @@ If you want the in-cluster `rhxintel-loan` embedding service, that is an
 agreement with that team plus a network policy — not something this gateway can
 front.
 
-### 4.5 The coding path is direct, and it has to be
+### 4.5 Coding: routed by structure, not by the classifier
 
-`qwen3-coder-30b-a3b-maas` is deployed and callable, but **nothing will route to
-it for you.** The selector map in §4.2 has four labels and none of them is CODE.
-This is a measured conclusion, not an unfinished feature:
+`qwen3-coder-30b-a3b-maas` **is routed**: send a code-shaped prompt through
+Praxis and it lands on the coder (§4.2). But the classifier has nothing to do
+with that decision, and the story of why is worth two minutes, because it is the
+honest boundary of semantic routing:
 
 - The classifier has three built-ins (`complexity`, `cost`, `sensitivity`) and
   **none is about domain**. A CODE taxonomy can be defined as a JSON file and it
@@ -235,36 +255,32 @@ This is a measured conclusion, not an unfinished feature:
 - The reason is structural: cosine similarity between a short prompt and a bank
   of anchors measures how *generic* the prompt is, not its domain. The failure
   does not improve with tuning.
-- The map is **one label per request**, so a CODE tier would be mutually
-  exclusive with SIMPLE/MEDIUM/COMPLEX/REASONING — it would cost you the
-  complexity dimension that currently separates the 3B from the 14B.
 
-And you cannot pin a model through Praxis: `auto_route` overwrites the body
-`model` before forwarding. Through Praxis, everything lands on the tier the
-classifier chose.
+So the shipped rule does not learn what code is — it looks for code *structure*:
+a fenced block, a `def`/`class`/`func` declaration, an import line, a traceback,
+SQL, a `file.py:123` reference, a runtime error, or the narrow shape "write/
+implement/refactor/debug/fix … a function/class/regex/unit test". Measured on a
+19-prompt corpus it routes every code prompt and none of the prose ones —
+including the traps ("summarize this document in three bullets", "design a
+fault-tolerant queue in Go", "fix the summary so it is under 100 words").
 
-**What to do instead** — decide in the client, where you have facts the
-classifier does not:
+What that means for you:
 
-```python
-# Deterministic, testable, no margins involved.
-CODE_MARKERS = ("```", "Traceback (most recent call last)", "def ", "func ",
-                "SELECT ", "package ", ".py", ".go", ".ts", "stack trace")
+- **Code in your prompt → the coder.** Stack traces, fenced code, refactor
+  requests. No opt-in.
+- **A prose question about code stays with the classifier.** "explain the
+  difference between a mutex and a semaphore" goes to the reasoning/complexity
+  tier, which is correct — it is a question, not a code task.
+- **CODE wins over REASONING.** A request carrying a traceback is code work
+  regardless of difficulty. That is a stated trade-off, not an accident.
+- **You can still pin the coder explicitly** through the gateway (§4.2 first
+  bullet) when you want determinism — and you *must* if your code request is
+  phrased as pure prose ("help me with my auth module" routes as chat).
 
-def route(prompt):
-    if any(m in prompt for m in CODE_MARKERS):
-        return CODER, GATEWAY_URL          # direct, explicit model id
-    return PRAXIS_URL, None                # let the classifier pick the tier
-```
-
-That split is also the honest one: a request containing a stack trace is code
-work regardless of how complex it is, and you know that for free.
-
-If you want the *router* to learn CODE, that is a change request with a real
-price: a second classifier shim and a second header, routing on a label pair,
-plus a corpus of a few hundred prompts per label to prove it — and a redeploy of
-the scoring service, because the classifier is pinned by a pod env var and has
-no per-request override.
+If you want the *classifier itself* to learn CODE, that is a change request with
+a real price: a corpus of a few hundred prompts per label to prove the margins,
+and a redeploy of the scoring service, because the classifier is pinned by a pod
+env var and has no per-request override.
 
 ---
 
@@ -387,9 +403,10 @@ State these to your stakeholders before they plan around them.
   today's behaviour survives.
 - **Generation only.** No embeddings, no reranking, no scoring (§4.4). If your
   design needs a vector store, the embedding half is your deployment.
-- **Only four of seven models are reachable by the router.** `qwen25-3b`,
-  `qwen3-14b` (x2 labels), `qwen3-30b-thinking`, and granite as the fallback. The
-  coder, the vision model and the CPU granite are explicit-call-only (§4.5).
+- **All seven models are reachable through the router** (§4.2), but four of the
+  nine labels are decided structurally by the shim, not semantically. A prompt
+  with no code structure and no image is still the classifier's call — and the
+  classifier cannot be retrained without redeploying the scoring service.
 
 ---
 
@@ -429,6 +446,7 @@ oc diff -k demo/install/overlays/rhgaudi3s2     # must be empty
 | `demo/install/UPGRADE-3.6.md` | The pending platform move and what it breaks |
 | `demo/quality/README.md` | Model-quality suite: does each model do what its name claims |
 | `install/overlays/rhgaudi3s2/evidence/2026-12-17-llmd-sc-code-path.md` | The measurement behind §4.5: why the classifier cannot route code |
+| `install/overlays/rhgaudi3s2/evidence/2026-12-18-seven-model-routing.md` | How §4.2's nine-label map was built, deployed and verified |
 | `demo/HANDOFF-codex-video.md` | The demo console and video brief (a different audience) |
 
 Corrections belong in this file, not in a chat message. **Stamp the date on every
@@ -458,6 +476,7 @@ So you can tell a measured statement from a plausible one.
 | Quotas 120/1m and 1e8/1h | `oc -n models-as-a-service get maassubscription -o json` |
 | Access is `system:authenticated` | `oc get maasauthpolicy maas-demo-access -o json` |
 | Card budget 6 of 8 held | gateway handoff + `oc` node allocatable |
+| All seven routed (2026-12-18) | canary 6/6 through Praxis, then one request per structural label: VISION → `qwen3-vl-8b`, LONG → `granite-31-8b-cpu`, XLONG → `qwen3-14b`, each read back from the response `model` field |
 
 Everything about *model quality* is deliberately absent here — that is what
 `demo/quality/` is for: sixteen asserted claims, 16/16 on 2026-12-18.

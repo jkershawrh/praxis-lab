@@ -8,11 +8,27 @@ semantic signals, and returns the top label as JSON.
 
 It deliberately does nothing else. It holds no routing policy, no model
 mapping, and no credential: the gateway decides what a label means.
+
+Three labels are answered without asking llm-d-sc, because the evidence is
+structural rather than semantic (see `LONG_PROMPT_TOKENS` and `CODE_PATTERNS`
+below, and evidence/2026-12-17-llmd-sc-code-path.md for why the domain
+classifier cannot be trusted with the second one):
+
+  VISION  the request carries an image part. No text classifier can see this.
+  CODE    the prompt contains code structure. Measured at a median margin of
+          0.030 for a learned CODE taxonomy against 0.99-1.14 for complexity.
+  LONG    a SIMPLE-or-unclassified prompt too long for the 4k tiers, and
+  XLONG   one too long for the 8k tier as well. These are the only labels
+          chosen *after* classification, because length does not make a prompt
+          complex, it only disqualifies small context windows.
+
+Everything else is still the classifier's call.
 """
 
 import json
 import logging
 import os
+import re
 import sys
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -29,6 +45,66 @@ TARGET = os.environ.get(
 )
 TIMEOUT_SECONDS = float(os.environ.get("LLM_D_SC_TIMEOUT", "2"))
 SIGNALS = [s for s in os.environ.get("LLM_D_SC_SIGNALS", "complexity").split(",") if s]
+
+# --- structural gates -------------------------------------------------------
+# A prompt above this is too long for the 4,096-token tiers (qwen25-3b,
+# granite-on-Gaudi) but comfortably inside granite-on-CPU's 8,192. Estimate is
+# chars/4, which is the same approximation the rest of the repo uses; it is an
+# estimate, so the threshold is deliberately well below the real limit.
+LONG_PROMPT_TOKENS = int(os.environ.get("SHIM_LONG_PROMPT_TOKENS", "3500"))
+
+# Above this a prompt no longer fits the 8,192 CPU model either, so it escalates
+# one more step to the 16,384 tier. Two thresholds, not one, because a long
+# prompt that has outgrown 4k usually has not outgrown 8k -- sending all of them
+# to the 14B would leave the CPU model with no traffic at all, and sending none
+# of them would turn "summarize this document" into a 400.
+WIDE_PROMPT_TOKENS = int(os.environ.get("SHIM_WIDE_PROMPT_TOKENS", "7000"))
+
+# Labels whose target has a 4k context. Only these are reconsidered for length;
+# MEDIUM/COMPLEX (16k) and REASONING (32k) are left alone.
+NARROW_CONTEXT_LABELS = ("SIMPLE", "UNKNOWN")
+
+IMAGE_PART_TYPES = ("image_url", "input_image", "image")
+
+# Code structure, not code vocabulary. An anchored word list was measured and
+# rejected: "summarize this document in three bullets" scored as CODE. These
+# match things only a code request carries.
+CODE_PATTERNS = (
+    ("fenced block", re.compile(r"```")),
+    (
+        "declaration",
+        re.compile(r"(?m)^\s*(?:async\s+)?(?:def|class|func|function)\s+[A-Za-z_]\w*\s*[(:]"),
+    ),
+    ("import", re.compile(r"(?m)^\s*(?:import|from|package|using|#include)\s+\S")),
+    ("traceback", re.compile(r"Traceback \(most recent call last\)")),
+    ("sql", re.compile(r"(?mi)^\s*SELECT\s+.+\bFROM\b")),
+    (
+        "file:line",
+        re.compile(
+            r"\b[\w./-]+\.(?:py|go|rs|js|ts|tsx|java|c|cc|cpp|h|rb|sh|ya?ml|json):\d+"
+        ),
+    ),
+    (
+        "runtime error",
+        re.compile(
+            r"\b(?:Segmentation fault|NullPointerException|undefined is not a function|"
+            r"panic: |IndexError|TypeError: )"
+        ),
+    ),
+    # A *request for* code in prose carries no code structure, so it needs its
+    # own rule. Kept narrow on purpose: a verb that asks for an artefact, within
+    # one clause of that artefact. "design a fault-tolerant queue in Go" is a
+    # design question and must not match; "fix the failing unit test" is code.
+    (
+        "code request",
+        re.compile(
+            r"(?i)\b(?:write|implement|refactor|debug|fix|optimi[sz]e|port|generate)\b"
+            r"[^.\n]{0,60}?\b(?:function|class|method|module|script|program|"
+            r"regular expression|regex|sql|query|unit test|test suite|test case|"
+            r"handler|endpoint)\b"
+        ),
+    ),
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -67,6 +143,35 @@ def prompt_text(body):
     return ""
 
 
+def has_image(body):
+    """True when any message part is an image. llm-d-sc cannot see one."""
+    for message in body.get("messages") or []:
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            if part.get("type") in IMAGE_PART_TYPES or "image_url" in part:
+                return True
+    return False
+
+
+def looks_like_code(text):
+    """Return the name of the first code-structure pattern that matches, or None."""
+    for name, pattern in CODE_PATTERNS:
+        if pattern.search(text):
+            return name
+    return None
+
+
+def estimate_tokens(text):
+    """chars/4. An estimate on purpose: the threshold has slack on both sides."""
+    return len(text) // 4
+
+
 def _rpc_detail(error, attribute, default):
     """Read `code`/`details` off a gRPC error without assuming they exist."""
     value = getattr(error, attribute, None)
@@ -94,6 +199,26 @@ class Handler(BaseHTTPRequestHandler):
     def _degraded(self, reason, **detail):
         """Answer 200 with no routing hint, so the gateway keeps its default."""
         self._respond(200, {"label": "UNKNOWN", "degraded": True, "reason": reason, **detail})
+
+    def _structural(self, label, rule, **detail):
+        """Answer 200 with a label decided by structure rather than the classifier.
+
+        The header keeps its `X-Complexity` name: the selector reads the body
+        `label`, so renaming it would be cosmetic and would break any reader
+        that already parses it.
+        """
+        log.info("structural label=%s rule=%s", label, rule)
+        self._respond(
+            200,
+            {
+                "label": label,
+                "score": 1.0,
+                "rule": rule,
+                "classifier_id": "structural",
+                **detail,
+            },
+            headers={"X-Complexity": label},
+        )
 
     def do_GET(self):  # noqa: N802 - http.server naming
         if self.path.rstrip("/") in ("/healthz", "/readyz"):
@@ -134,9 +259,19 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         text = prompt_text(body)
+        if has_image(body):
+            # Before the empty-text check: a vision request may carry an image
+            # and little or no text, and it still needs the multimodal model.
+            self._structural("VISION", "image part present")
+            return
         if not text.strip():
             log.info("no prompt text in request; passing through unclassified")
             self._degraded("no prompt text in request")
+            return
+
+        code_rule = looks_like_code(text)
+        if code_rule:
+            self._structural("CODE", code_rule, chars=len(text))
             return
 
         request_id = str(uuid.uuid4())
@@ -190,6 +325,20 @@ class Handler(BaseHTTPRequestHandler):
             top["score"],
             response.classifier_id,
         )
+        # The one post-classification gate. Length does not make a prompt
+        # complex, so it must not override MEDIUM/COMPLEX/REASONING -- it only
+        # disqualifies a target with a small context window.
+        tokens = estimate_tokens(text)
+        if top["label"] in NARROW_CONTEXT_LABELS and tokens >= LONG_PROMPT_TOKENS:
+            label = "XLONG" if tokens >= WIDE_PROMPT_TOKENS else "LONG"
+            self._structural(
+                label,
+                "prompt exceeds the narrow-context tiers",
+                classifier_label=top["label"],
+                classifier_score=top["score"],
+                estimated_tokens=tokens,
+            )
+            return
         self._respond(
             200,
             {

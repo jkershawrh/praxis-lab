@@ -11,9 +11,29 @@ from urllib.request import Request, urlopen
 CLASSIFIER = os.getenv("PRAXIS_DEMO_CLASSIFIER", "http://127.0.0.1:18081")
 PRAXIS = os.getenv("PRAXIS_DEMO_GATEWAY", "http://127.0.0.1:18080")
 CLIENT_MODEL = "spike-client"
-CPU_MODEL = "qwen25-3b-maas"
+# Mirrors PRAXIS_SEMANTIC_SELECTOR_MAP on praxis-single (nine entries since
+# 2026-12-18). A label missing here falls back to the accelerator default,
+# which is what the selector itself does with `else`.
+LABELLED = {
+    "SIMPLE": "qwen25-3b-maas",
+    "MEDIUM": "qwen3-14b-maas",
+    "COMPLEX": "qwen3-14b-maas",
+    "REASONING": "qwen3-30b-thinking-maas",
+    "CODE": "qwen3-coder-30b-a3b-maas",
+    "VISION": "qwen3-vl-8b-maas",
+    "LONG": "granite-31-8b-cpu-maas",
+    "XLONG": "qwen3-14b-maas",
+}
 ACCELERATOR_MODEL = "granite-31-8b-maas"
-POOLS = {CPU_MODEL: "CPU", ACCELERATOR_MODEL: "Intel accelerator"}
+POOLS = {
+    "qwen25-3b-maas": "CPU",
+    "granite-31-8b-cpu-maas": "CPU",
+    "granite-31-8b-maas": "Intel accelerator",
+    "qwen3-14b-maas": "Intel accelerator",
+    "qwen3-30b-thinking-maas": "Intel accelerator",
+    "qwen3-coder-30b-a3b-maas": "Intel accelerator",
+    "qwen3-vl-8b-maas": "Intel accelerator",
+}
 
 
 def post(base, path, payload):
@@ -40,7 +60,7 @@ def run(prompt):
     selected = headers.get("x-gateway-model-name")
     answered = body.get("model")
     short = selected.rsplit("/", 1)[-1] if selected else None
-    expected = CPU_MODEL if label == "SIMPLE" else ACCELERATOR_MODEL
+    expected = LABELLED.get(label, ACCELERATOR_MODEL)
     choices = body.get("choices") or []
     return {
         "label": label, "ranked": classification.get("ranked") or [],
