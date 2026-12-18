@@ -1,0 +1,8 @@
+{
+  "case": "platform.no-key.401",
+  "model": "granite-31-8b-maas",
+  "http": 401,
+  "seconds": 1.03,
+  "proves": "auth is enforced, and reports 401 when the header is absent",
+  "raw": ""
+}

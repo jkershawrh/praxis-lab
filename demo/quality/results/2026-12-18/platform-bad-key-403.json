@@ -1,0 +1,8 @@
+{
+  "case": "platform.bad-key.403",
+  "model": "granite-31-8b-maas",
+  "http": 403,
+  "seconds": 0.88,
+  "proves": "a rejected key is distinguishable from a missing one",
+  "raw": ""
+}

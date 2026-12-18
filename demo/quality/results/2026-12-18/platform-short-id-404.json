@@ -1,0 +1,8 @@
+{
+  "case": "platform.short-id.404",
+  "model": "qwen25-3b-maas",
+  "http": 404,
+  "seconds": 1.04,
+  "proves": "the fully-qualified-id rule still holds (a change here breaks clients)",
+  "raw": ""
+}

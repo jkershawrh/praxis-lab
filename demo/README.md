@@ -220,6 +220,8 @@ Files:
 | File | Role |
 |---|---|
 | `install/` | the deployable form of everything below — `oc apply -k demo/install/overlays/rhgaudi3s2`; staging readiness and open gaps in `install/STAGING.md`; see `install/README.md` |
+| `HANDOFF-teams.md` | **give this to any team that wants to call the models** — endpoint, key minting, the fully-qualified-id rule, error-code table, quotas, and what the cluster is not. Everything in it was executed on 2026-12-18 |
+| `quality/` | the model-quality suite: thirteen asserted claims about what each model can do, plus the 2026-12-18 baseline. `./quality-suite.py` |
 | `diagrams.md` | the same chain as Mermaid: workflow/event diagrams for the whole path and each component, plus system architecture per namespace and for the node; every non-obvious edge is tagged measured, configured or inferred |
 | `install/base/config/single.yaml` | gateway config: selection, routing, credential injection, `runtime.upstream_ca_file` (mounted into the pod as `single.yaml`) |
 | `verify-e2e.sh` | the run above: five prompts, prints label/model/latency. `ASSERT=1` makes it exit non-zero on a misroute; `install/base/cronjob-verify-e2e.yaml` runs it that way every 30 min |

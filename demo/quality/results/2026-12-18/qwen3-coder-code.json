@@ -1,0 +1,8 @@
+{
+  "case": "qwen3-coder.code",
+  "model": "qwen3-coder-30b-a3b-maas",
+  "http": 200,
+  "seconds": 3.13,
+  "proves": "the coder model produces runnable-shaped code, not prose about code",
+  "raw": "{\"id\":\"chatcmpl-62b285fa-4ede-4174-a1ff-bd30aa8ed848\",\"object\":\"chat.completion\",\"created\":1797624735,\"model\":\"qwen3-coder-30b-a3b-maas\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"```python\\nimport csv\\n\\ndef total_column(path):\\n    total = 0\\n    with open(path, 'r') as file:\\n        reader = csv.DictReader(file)\\n        for row in reader:\\n            total += float(row['amount'])\\n    return total\\n```\",\"refusal\":null,\"annotations\":null,\"audio\":null,\"function_call\":null,\"reasoning\":null},\"logprobs\":null,\"finish_reason\":\"stop\",\"stop_reason\":null,\"token_ids\":null,\"routed_experts\":null}],\"service_tier\":null,\"system_fingerprint\":\"vllm-0.24.0+rhaiv.2-ef2c3841\",\"usage\":{\"prompt_tokens\":35,\"total_tokens\":91,\"completion_tokens\":56,\"prompt_tokens_details\":null},\"prompt_logprobs\":null,\"prompt_token_ids\":null,\"prompt_text\":null,\"kv_transfer_params\":null}"
+}
