@@ -20,6 +20,9 @@ base/                     host-agnostic; identical on any cluster
   praxis-single.yaml        gateway Deployment + Service
   classify-shim.yaml        classifier Deployment + Service
   cronjob-verify-e2e.yaml   scheduled routing check (every 30 min)
+  deploy-keepalive.yaml     one request every 10 s to keep the gateway's auth
+                            connection warm; see STAGING.md item 1 — this is a
+                            mitigation for the idle-500, not a liveness probe
   scripts/verify-e2e.sh     the check itself; `demo/verify-e2e.sh` symlinks here
   scripts/routing-matrix.py graded matrix: label + model + answer, concurrency,
                             cold window and classifier-down; not embedded in the

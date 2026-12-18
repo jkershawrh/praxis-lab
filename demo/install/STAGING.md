@@ -43,11 +43,41 @@ and the root `README.md` are the ones kept current.
 
 ## Open, in the order they will hurt
 
-1. **The idle-500 is located but not fixed.** Bare 500s on the first requests after
-   a quiet period; the e2e script warms up for exactly this reason, so the scheduled
-   check masks it rather than catching it: a real user's first request after a
-   quiet period can still fail. Staging traffic is bursty by nature, so this
-   will be reported as "the model is broken".
+1. **The idle-500 is diagnosed and mitigated; the fix itself is upstream.** Bare
+   500s on the first requests after a quiet period; the e2e script warms up for
+   exactly this reason, so the scheduled check masks it rather than catching it.
+   Staging traffic is bursty by nature, so this is reported as "the model is
+   broken" whenever it lands on someone's first call.
+   **As of 2026-12-18 the missing half of the mechanism is measured and a
+   keepalive is running.** What goes cold is Authorino's HTTPS connection to
+   `maas-api`: warm, its two per-request calls (`api-keys/validate`,
+   `subscriptions/select`) return in 0–3 ms; after tens of seconds of quiet the
+   connection is gone and the replacement dial + TLS costs enough to miss the
+   shim's unchanged 200 ms `auth-service` budget, at which point the shim fails
+   closed and Authorino's `code 14` is the cancellation surfacing. Measured
+   lifetime 26–34 s at 1 s resolution; pooled outcome 2 failures in 23 re-dials
+   (~8.7%) against 0 in 16 reuses. So this is not a 150 s-idle edge case — it is
+   *the first request after ~30 s of quiet*, which is why the observed rate
+   wandered so far across earlier runs (0/64 in concurrency bursts to 5/20 at
+   105 s gaps).
+   `base/deploy-keepalive.yaml` holds that connection warm with one request every
+   10 s (`max_tokens: 1`, a prompt that classifies SIMPLE so it stays on the CPU
+   3B — no Gaudi card). A CronJob cannot do this: one minute exceeds the whole
+   lifetime, so every run would re-dial cold. Verified with 50/50 clean user
+   samples at 30 s idle and 0 non-200 ticks in 150 tries; p ≈ 0.011 against the
+   pre-fix rate. Because Authorino is one pod shared by both gateway replicas,
+   the single warm connection covers every tenant, not just `agma-spike`.
+   **Two consequences to remember.** (a) The cluster is never truly idle while
+   this runs, so any future idle-500 measurement must scale
+   `deploy/praxis-keepalive` to 0 first or it measures nothing. (b) Every tick
+   writes `classified chars=25 …` into the shim log, so the burst-test rule
+   "shim log count == wave + warm-ups" only holds after subtracting `chars=25`
+   lines — the 25-character prompt is deliberately greppable.
+   This is a mitigation, not a fix: the residual is a user request arriving
+   between a connection dying and the next tick. The real fix is upstream —
+   Authorino retrying its `maas-api` call on a connection error, or a connection
+   that is not dropped after ~30 s idle. Diagnosis and numbers:
+   `overlays/rhgaudi3s2/evidence/2026-12-18-idle-500-root-cause.md`.
    As of 2026-12-17 the shape is measured: the cold window is **wall clock,
    ~1.5 s**, and every request inside it fails on either model — a scheduled run
    lost three in a row (208/204/211 ms) before the fourth answered. A failed
@@ -111,10 +141,12 @@ and the root `README.md` are the ones kept current.
    Authorino's response, so `code 14` records a call the shim had already
    abandoned — it does not mean the auth service was unreachable. The natural
    failure and the induced one (`2026-12-16-authorino-deny.md`) are the same
-   mechanism: the budget expires and the shim fails closed. **What** goes cold is
-   still unknown, but the cost is measured — single-digit ms warm, 33.9–159.0 ms
-   after ~80–105 s of quiet — and that idle penalty is what pushes a call past the
-   budget. Idleness alone is still not a trigger: the same run's first attempt
+   mechanism: the budget expires and the shim fails closed. **What** goes cold was
+   still unknown at that point and is settled above (2026-12-18): the
+   Authorino→`maas-api` connection, and the cost is measured — single-digit ms
+   warm, 33.9–159.0 ms after ~80–105 s of quiet — and that idle penalty is what
+   pushes a call past the budget. Idleness alone is still not a trigger: the same
+   run's first attempt
    followed ~8 min of quiet and succeeded in 34 ms. One operational consequence is
    now visible in the logs: the scheduled `praxis-e2e` check spends the failure on
    its own warm-up call every 30 minutes, which is why it keeps passing. Per-request

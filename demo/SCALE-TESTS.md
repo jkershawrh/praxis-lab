@@ -883,16 +883,39 @@ turn the inferences above into measurements, and both come from the model's own
    authorization of its burst and each followed by `OK`s seconds later. The check
    passes because the failure is spent on the throwaway call.
 
-   **What is still unknown is what goes cold.** The candidate is Authorino's own
-   downstream call — the AuthConfigs call
-   `https://maas-api.redhat-ai-gateway-infra.svc.cluster.local:8443/internal/v1/api-keys/validate`,
-   a plausible place to pay 100+ ms on a cold client. Nothing here measures inside
-   Authorino, the response object does not name which evaluator returned `code 14`,
-   and the 40 AuthConfigs are named `sha256`-style digests whose obvious inputs
-   (host, `host:port`) do not reproduce the names. No `timeout` appears in the
-   AuthPolicy, the AuthConfigs, the gateway's EnvoyFilters or the `maas-api`
-   deployment env either, so the 200 ms is not tunable through any object found.
-   Full evidence: `install/overlays/rhgaudi3s2/evidence/2026-12-17-idle-500-trigger.md`.
+   **What goes cold is now measured (2026-12-18): Authorino's pooled
+   connection to `maas-api`, not Authorino's auth logic.** That candidate — the
+   AuthConfigs' downstream call to
+   `https://maas-api.redhat-ai-gateway-infra.svc.cluster.local:8443/internal/v1/api-keys/validate`
+   — was right. Watched as established sockets in `/proc/net/tcp`, the connection
+   survives 26–34 s of idle (3 reps at 1 s resolution, two >34 s and one closing
+   between 25 s and 26 s) and then must be re-dialled; outcome by protocol is 2
+   failures in 23 re-dial events (~8.7%) against 0 in 16 reuses. `maas-api` logs
+   nothing for the failing call, so the cost is the connect + TLS before the
+   request is written, and warm the same two calls take 0–3 ms — which is why
+   this is the ~100+ ms the candidate predicted. A measurement caveat that cost
+   one wrong conclusion: Authorino issues the two calls in parallel, so it holds
+   two connections and a single local port is not a stable identity; a port
+   change is *not* proof of a re-dial. Count sockets and outcomes, not ports.
+   Nothing else in the paragraph above changed: the response object still does
+   not name the evaluator, and no `timeout` is exposed in the AuthPolicy,
+   AuthConfigs, EnvoyFilters or `maas-api` env, so the 200 ms is still not
+   tunable through any object found.
+
+   **Mitigation, running since 2026-12-18: `base/deploy-keepalive.yaml`.** One
+   request every 10 s through `praxis-single` (so it traverses the whole cold
+   path without holding a credential), `max_tokens: 1`, with a prompt chosen to
+   classify SIMPLE so it lands on the CPU 3B and no Gaudi card is occupied. A
+   CronJob cannot do this — one minute exceeds the entire measured lifetime, so
+   every run would re-dial cold, the very operation that fails. Verified with 50
+   user samples at 30 s idle: 50/50 `200`, 0 with the 23-byte body (p ≈ 0.011
+   against the 8.7% pre-fix rate), and 0 non-`200` in 150 keepalive ticks. This is
+   a mitigation, not an upstream fix: a request landing between a connection
+   dying and the next tick still takes the cold path.
+   `install/overlays/rhgaudi3s2/evidence/2026-12-18-idle-500-root-cause.md`.
+
+   Full evidence:
+   `install/overlays/rhgaudi3s2/evidence/2026-12-17-idle-500-trigger.md`.
 
    **No per-request Authorino counter exists on this build — tested, not assumed.**
    `spec.metrics.deep: true` applies and sets `--deep-metrics-enabled`, and
@@ -911,7 +934,9 @@ turn the inferences above into measurements, and both come from the model's own
    `install/overlays/rhgaudi3s2/evidence/2026-12-16-authorino-deny.md`.
 
    Practical rules, unchanged: **always warm up and retry a 500 once**, and never
-   read a bare 23-byte 500 as the model failing under load.
+   read a bare 23-byte 500 as the model failing under load. One addition since
+   the keepalive exists: any burst count taken from the shim log must subtract
+   `classified chars=25 …` lines, which are keepalive ticks, not test traffic.
 
    Raw material, verbatim, including what it does *not* establish:
    `install/overlays/rhgaudi3s2/evidence/2026-12-16-idle-500.md` (the original

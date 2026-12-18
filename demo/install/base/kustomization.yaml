@@ -18,6 +18,10 @@ resources:
   - praxis-single.yaml
   - classify-shim.yaml
   - cronjob-verify-e2e.yaml
+  # Not a test: this holds the gateway's auth connection warm so the first real
+  # request after a quiet period does not pay a cold re-dial. Read the header of
+  # the file before touching its interval -- the 10 s is measured, not taste.
+  - deploy-keepalive.yaml
 
 configMapGenerator:
   # Name is referenced literally by praxis-single's volume, so no hash suffix.

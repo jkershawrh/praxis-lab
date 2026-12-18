@@ -1,0 +1,156 @@
+# Keepalive: stop the idle-500 by never letting the auth path's connection go
+# cold.
+#
+# THE DEFECT. Once the auth path's connection to `maas-api` expires -- tens of
+# seconds of quiet, 26-34 s measured -- the first request through the MaaS
+# gateway can come back as a bare 23-byte `Internal Server Error.` Measured on
+# 2026-12-18, and the shape is more specific than the earlier note claimed:
+#
+#   * The 500 is emitted by Kuadrant's WASM shim (gateway access log:
+#     `500 - - "-" 151 23 228`, no upstream address, then
+#     `kuadrant-wasm-shim: gRPC status code is not OK`).
+#   * But Authorino did receive that request and answered `UNAVAILABLE`
+#     (gRPC 14) -- 3.7 ms AFTER the shim had already abandoned the call, so
+#     that code is a cancellation surfacing, not an independent verdict. The
+#     cost is in Authorino's own HTTPS call to `maas-api`
+#     (`/internal/v1/api-keys/validate`, `/internal/v1/subscriptions/select`).
+#   * `maas-api` logged NOTHING for the failing request -- the call never
+#     arrived -- while the next success shows both calls arriving in 3 ms and
+#     0 ms. Warm those calls are 0-3 ms; cold, replacing the connection misses
+#     the shim's 200 ms `auth-service` budget. The budget is unchanged from the
+#     earlier note; what was unknown is that the expense is a connect + TLS, not
+#     Authorino doing auth slowly.
+#
+# WHY IT IS IDLE-DEPENDENT. Authorino's pooled connection to the `maas-api`
+# ClusterIP (:8443) expires when left idle. Measured at 1 s resolution, with
+# nothing else talking to the gateway: it survived 34 s twice and closed between
+# 25 s and 26 s once. A request after that must re-dial, and ~9% of those dials
+# fail (2 of 23 measured dial events) against 0 of 16 when the connection was
+# reused.
+#
+# Measurement caveat worth keeping, because it produced one wrong conclusion
+# here already: Authorino issues TWO parallel calls per authorization
+# (`api-keys/validate` and `subscriptions/select`), so it can hold two
+# connections at once and a single connection's local port is NOT a stable
+# identity. A changing port is not proof of a re-dial, and the earlier "~15 s
+# lifetime, confirmed by a port change" reading was wrong for exactly that
+# reason. Only the count of established sockets and the request outcome are
+# trustworthy signals.
+#
+# SO WHY A 10 s DEPLOYMENT AND NOT A CRONJOB. A CronJob's finest granularity is
+# one minute, and one minute exceeded the connection lifetime on every sample
+# taken (the longest was ~34 s), so every run would re-dial cold -- precisely
+# the operation that fails. The keepalive only earns its keep if it fires well
+# inside that window; 10 s leaves margin for scheduling jitter while staying at
+# 0.1 QPS. Whether 10 s is enough in practice is measured, not assumed: 50 user
+# samples at 30 s idle were 50/50 clean with 0 non-200 ticks in 150 tries -- see
+# overlays/rhgaudi3s2/evidence/2026-12-18-idle-500-root-cause.md §6. If the
+# connection lifetime is ever re-measured and comes back much shorter, shorten
+# this interval with it.
+#
+# WHY IT GOES THROUGH praxis AND NOT THE GATEWAY. praxis injects the upstream
+# MaaS credential from a Secret (base/config/single.yaml), so requesting praxis
+# in-cluster traverses praxis -> MaaS gateway -> WASM shim -> Authorino ->
+# maas-api -- the whole cold path -- without this pod holding any credential of
+# its own. Poking the gateway's health endpoint would exercise none of it.
+#
+# COST. One request per tick, max_tokens 1, ~6/min = 8640/day. The prompt is
+# chosen so it classifies SIMPLE and therefore lands on the CPU 3B
+# (`qwen25-3b-maas`), never on an accelerator: this must not consume a Gaudi
+# card to keep an auth connection alive. That is 0.1 QPS against a node that
+# has been measured at 128 concurrent requests.
+#
+# TWO SIDE EFFECTS THAT MUST BE KNOWN, NOT DISCOVERED LATER:
+#
+#   1. It writes one line per tick into the classifier's log
+#      (`classified chars=25 label=SIMPLE ...`). The burst-test hygiene rule
+#      "shim log count == wave + warm-ups" no longer holds while this runs;
+#      subtract lines with `chars=25`. The 25-char prompt is chosen to be
+#      greppable for exactly this reason -- do not shorten it.
+#   2. It means this cluster is never truly idle, so a future idle-500
+#      measurement has to scale this to 0 first, or it measures nothing.
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: praxis-keepalive
+  namespace: agma-spike
+  labels:
+    app.kubernetes.io/part-of: praxis-demo
+spec:
+  # One is enough: this holds a single connection warm, and a second copy would
+  # double the traffic for no extra coverage.
+  replicas: 1
+  # Restarting to pick up a change is fine; there is no state to drain.
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels:
+      app: praxis-keepalive
+  template:
+    metadata:
+      labels:
+        app: praxis-keepalive
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: ping
+          # The same client image the e2e canary uses: pinned by digest, has
+          # curl and coreutils, already pulled on this node. No new image is
+          # introduced to send one tiny request.
+          image: registry.redhat.io/rhoai/odh-maas-api-rhel9@sha256:3e8a33c4d4bf440241b6a217952a56fa27b09d903866b7250125eb338ff7bd35
+          command:
+            - /bin/sh
+            - -c
+            - |
+              # Fire, then sleep. Firing first means the connection is warm as
+              # soon as the pod starts, instead of leaving a cold window during
+              # the initial sleep.
+              tick=0
+              while :; do
+                tick=$((tick + 1))
+                attempt=0
+                while [ "$attempt" -lt 3 ]; do
+                  attempt=$((attempt + 1))
+                  # No temp files: the root filesystem is read-only, so the body
+                  # is kept in a variable and the metadata is appended to it.
+                  out=$(curl -s --max-time 45 -w '|%{http_code}|%{time_total}' \
+                    -X POST http://praxis-single.agma-spike.svc:8080/v1/chat/completions \
+                    -H 'Content-Type: application/json' \
+                    -d '{"model":"keepalive","messages":[{"role":"user","content":"praxis keepalive ping 10s"}],"max_tokens":1}')
+                  code=$(printf '%s' "$out" | sed 's/.*|\([0-9][0-9]*\)|[0-9.]*$/\1/')
+                  took=$(printf '%s' "$out" | sed 's/.*|//')
+                  model=$(printf '%s' "$out" | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')
+                  echo "keepalive tick=$tick attempt=$attempt $(date -u +%FT%TZ) code=$code t=$took model=${model:-none}"
+                  case "$code" in
+                    2*) break ;;
+                  esac
+                  # A failed tick is the defect itself, so retry promptly: a
+                  # failed call warms nothing, and the retry is what actually
+                  # repairs the path for the next real user. Two retries, 1 s
+                  # apart, then give up and try again on the next tick.
+                  sleep 1
+                done
+                # 10 s against a measured 26-34 s connection lifetime. Do not
+                # raise this toward that number without re-measuring: the point
+                # of the margin is that a tick arriving just as the old
+                # connection dies is the one case that still re-dials cold.
+                sleep 10
+              done
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL

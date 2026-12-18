@@ -38,6 +38,18 @@ metadata:
   name: praxis-e2e
   namespace: agma-spike
 ---
+# The keepalive holds the gateway's auth connection to `maas-api` warm (see
+# STAGING.md item 1). Authorino is a single pod shared by every tenant, so the
+# demo's one keepalive already covers this tenant too -- a second copy here would
+# double the traffic and keep a cross-namespace reference to `agma-spike`'s
+# Service for no additional effect.
+$patch: delete
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: praxis-keepalive
+  namespace: agma-spike
+---
 # Generated from base/scripts/verify-e2e.sh; only the CronJob above mounted it.
 $patch: delete
 apiVersion: v1
