@@ -266,7 +266,15 @@ and the root `README.md` are the ones kept current.
    `--disable-eviction`, turning planned node maintenance into a fight while
    buying no availability. The honest statement is the one above — a drain here
    is a planned outage — not a PDB.
-7. **The quota is shared by whoever holds the key.** Policy below.
+7. **Access is no longer `system:authenticated`; the quota is still shared by
+   whoever is in `maas-users`.** Tightened 2026-12-19: `MaaSAuthPolicy` and
+   both subscriptions now name the `maas-users` group plus `kube:admin` (the
+   identity the standing lab keys were minted under — it cannot join a group
+   because its name contains a colon). Verified after the change: both tenants'
+   key paths 200, the `agma-spike` canary 6/6, and an ungrouped ServiceAccount
+   token is refused `403 access denied to requested subscription`. Onboarding
+   a factory user is now `oc adm groups add-users maas-users <name>` instead of
+   a cluster-wide grant. Policy below.
 8. **Token accounting can fail open, silently.** The `payload-processing`
    EnvoyFilter (the `ext_proc` hop that counts tokens) is configured with
    `failure_mode_allow: true` and `message_timeout: 300s`. Read from the CR, not
@@ -457,14 +465,14 @@ PRAXIS_SEMANTIC_SELECTOR_MAP=SIMPLE=…/qwen25-3b-maas,MEDIUM=…/qwen3-14b-maas
 MAAS_API_KEY=<from Secret>
 ```
 
-**The map in that tenant is two revisions behind `agma-spike`** as of
-2026-12-18: `qs-factory` renders the same `base/`, but it is a separate
-`oc apply -k demo/install/factory` and had not been re-applied when this line was
-written, so it still had `SIMPLE` + `else`. Until it is re-applied, a COMPLEX
-prompt in `qs-factory` still goes to the 8B, and the structural labels (CODE,
-VISION, LONG, XLONG) do not exist there — a code prompt falls to `else` and is
-answered by granite. The re-apply is one command and is the first item in the
-handoff list at the end of this file.
+**The map in that tenant is current as of 2026-12-18 (evening):**
+`qs-factory` was re-applied and now runs the nine-label map on the same shim
+digest as `agma-spike`; all nine tiers verified there, 6/6 canary green plus
+the three structural probes. One step the re-apply did not cover is now
+recorded: every shim rebuild must also re-tag the digest into
+`qs-factory`'s ImageStream or the rollout hangs in `ImagePullBackOff` while
+the old shim keeps serving (`factory/README.md`,
+`factory/evidence/2026-12-18-nine-tier-refresh-run.md`).
 
 Both branches were measured end to end through `port-forward` on that earlier
 map, and are kept as the shape of a valid result rather than as current latency:

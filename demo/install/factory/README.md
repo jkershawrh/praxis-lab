@@ -36,12 +36,15 @@ Deployment praxis-single :8080                      namespace: qs-factory
   │       └── gRPC :50051 → Service bakeoff-llm-d-sc.ai-models
   │           returns a label and a ranked list. It never sees a completion.
   │  2. label → model id, from PRAXIS_SEMANTIC_SELECTOR_MAP
-  │     (as applied 2026-12-17; re-apply this tenant to get it):
+  │     (as applied 2026-12-18; the five-entry map below is historical):
   │       SIMPLE  → publishers/ai-models/models/qwen25-3b-maas       (CPU)
   │       MEDIUM  → publishers/ai-models/models/qwen3-14b-maas       (Intel accelerator)
   │       COMPLEX → publishers/ai-models/models/qwen3-14b-maas       (Intel accelerator)
   │       REASONING → publishers/ai-models/models/qwen3-30b-thinking-maas (Intel accelerator)
   │       else    → publishers/ai-models/models/granite-31-8b-maas   (Intel accelerator)
+  │     The nine-label map (adds CODE, VISION, LONG, XLONG) is what runs
+  │     since the 2026-12-18 re-apply; the run that verified it here is
+  │     `evidence/2026-12-18-nine-tier-refresh-run.md`.
   │     `else` carries only the degraded path: gibberish scores SIMPLE 0.987, so
   │     there is no vague branch, and REASONING has its own tier.
   │  3. overwrites the body's `model`, stamps X-Gateway-Model-Name,
@@ -79,6 +82,18 @@ and `qs-factory/classify-shim:spike` are tags that point at the same manifests
 already built into `agma-spike`, pinned here by digest. That is why this
 namespace needs no rights in `agma-spike` to pull them, and also why deleting
 `agma-spike` or its ImageStreams breaks pulls here.
+
+**Every shim rebuild needs a re-tag, and `oc apply -k` alone is not enough.**
+The 2026-12-18 build was tagged only into `agma-spike`; the digest pin here
+meant the rollout sat in `ImagePullBackOff` while the *old* shim pod kept
+serving, so the tenant ran the previous shim silently. After building a new
+shim into `agma-spike`, also run:
+
+```sh
+oc -n agma-spike tag classify-shim@sha256:<new-digest> qs-factory/classify-shim:spike
+```
+
+then re-apply this overlay. Evidence: `evidence/2026-12-18-nine-tier-refresh-run.md`.
 
 ## Getting in: three commands
 

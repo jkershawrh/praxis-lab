@@ -36,12 +36,17 @@ spec:
       namespace: ai-models
     - name: qwen3-vl-8b-maas
       namespace: ai-models
-  # One identity and no group plumbing. A real deployment would name the owning
-  # team's group instead of every authenticated user.
+  # Tightened 2026-12-19 (was `system:authenticated`, which granted every model
+  # to every authenticated cluster identity under one shared budget). Access is
+  # now the `maas-users` group plus the bootstrap admin identity the standing
+  # lab keys were minted under. Add a factory user with
+  # `oc adm groups add-users maas-users <name>`. The user list is a list of
+  # plain strings in this CRD (not objects, unlike the group entries).
   subjects:
     groups:
-      - name: system:authenticated
-    users: []
+      - name: maas-users
+    users:
+      - kube:admin
 ---
 apiVersion: maas.opendatahub.io/v1alpha1
 kind: MaaSSubscription
@@ -51,8 +56,9 @@ metadata:
 spec:
   owner:
     groups:
-      - name: system:authenticated
-    users: []
+      - name: maas-users
+    users:
+      - kube:admin
   modelRefs:
     - name: qwen25-3b-maas
       namespace: ai-models
@@ -99,8 +105,9 @@ metadata:
 spec:
   owner:
     groups:
-      - name: system:authenticated
-    users: []
+      - name: maas-users
+    users:
+      - kube:admin
   modelRefs:
     - name: qwen25-3b-maas
       namespace: ai-models
