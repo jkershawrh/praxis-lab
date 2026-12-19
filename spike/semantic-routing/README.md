@@ -150,7 +150,7 @@ Measured, on a live cluster (`agma-spike` namespace):
 
 | Claim | Result |
 |-------|--------|
-| shim degrades to 200-with-no-header on every failure shape | pass (offline: `make test-shim`, 10 cases) |
+| shim degrades to 200-with-no-header on every failure shape | pass (offline: `make test-shim`, 19 cases) |
 | policy stage validates on stock 0.14.0 | pass (`--validate`) |
 | policy stage routes correctly on a stamped header | pass: no header → accelerator, `SIMPLE` → `qwen25-3b-cpu`, `REASONING` → accelerator |
 | policy stage needs no fork | pass (runs from the published digest) |
@@ -188,7 +188,7 @@ so the two numbers differ by design and both are correct.
 ```bash
 export KUBECONFIG=~/.kube/config-rhgaudi3s2
 
-make test-shim        # offline: shim contract, 10 cases, no cluster needed
+make test-shim        # offline: shim contract, 19 cases, no cluster needed
 make build            # both in-cluster images; Praxis compiles, ~15 min
 make deploy           # ConfigMaps generated from praxis/*.yaml, then rollout
 make verify           # routing + client-header spoofing resistance

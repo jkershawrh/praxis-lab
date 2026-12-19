@@ -77,3 +77,23 @@ stages:
     evidence:
       - DESIGN.md
       - tests/competency_rubric.yaml
+
+# Feature contracts that exist as definitions only. None of the stages above
+# reference them as evidence and no validation evidence exists yet; they are
+# recorded here so the gap is explicit rather than silent.
+unvalidated_contracts:
+  - path: features/observable_routing.feature
+    status: contract-only preview
+    note: >-
+      Routing observability scenarios are defined but no stage validates them;
+      no validation evidence exists yet.
+  - path: features/tenant_policy.feature
+    status: contract-only preview
+    note: >-
+      Tenant policy scenarios are defined but no stage validates them;
+      no validation evidence exists yet.
+  - path: features/audit_evidence.feature
+    status: contract-only preview
+    note: >-
+      Audit evidence scenarios are defined but no stage validates them;
+      no validation evidence exists yet.
