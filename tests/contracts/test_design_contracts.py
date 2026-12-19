@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import pytest
 import yaml
 
 
@@ -70,7 +71,7 @@ def test_track3_ledger_contract_namespaces_ppe_separately_from_cpex():
     if not contract.exists():
         # The lab can be cloned independently; its publication contract is
         # still checked above. A sibling checkout enables cross-repo validation.
-        return
+        pytest.skip("sibling are-immutable-ledger checkout not present")
 
     content = contract.read_text()
     normalized = " ".join(content.lower().split())
