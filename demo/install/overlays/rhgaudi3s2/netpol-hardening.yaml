@@ -1,0 +1,122 @@
+# NetworkPolicy hardening for the demo tenant (agma-spike).
+#
+# Replaces "every pod here can reach every pod anywhere" (the gap the
+# full review flagged and STAGING recorded in writing) with default-deny
+# plus an explicit allow matrix, grounded in the measured talk paths:
+#
+#   ingress:  same namespace; openshift-ingress (Routes: the UI, the
+#             cross-lab semantic-router/key-broker/token-cost endpoints);
+#             openshift-user-workload-monitoring (PodMonitor scrape of
+#             :9902, Alertmanager webhook to alert-sink);
+#             redhat-ai-gateway-infra (the maas-api probe pattern used
+#             for evidence collection — a lab convenience, stated here)
+#   egress:   same namespace; openshift-ingress:443 (the MaaS gateway
+#             data plane); ai-models:50051 (classify-shim -> llm-d-sc);
+#             openshift-image-registry:443; openshift-dns:53; the
+#             Kubernetes API service IP (podlog-archiver, SA-token ops)
+#
+# Build and deployer pods are EXCLUDED from the deny: binary builds pull
+# base images from external registries and push to the internal registry.
+#
+# Deliberately coarse: ingress/egress are namespace-scoped, not
+# pod-pair-scoped like deploy/kustomize/base/network-policy.yaml. On a
+# single-node lab with a shared tenant boundary this is the honest
+# middle; the fine-grained version is the next iteration if the tenant
+# count grows. Rollback: oc delete -f this file.
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-except-builds
+  namespace: agma-spike
+spec:
+  podSelector:
+    matchExpressions:
+      - key: openshift.io/build.name
+        operator: DoesNotExist
+      - key: openshift.io/deployer.name
+        operator: DoesNotExist
+  policyTypes: ["Ingress", "Egress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-matrix
+  namespace: agma-spike
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector: {}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-ingress
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-user-workload-monitoring
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: redhat-ai-gateway-infra
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-egress-matrix
+  namespace: agma-spike
+spec:
+  podSelector:
+    matchExpressions:
+      - key: openshift.io/build.name
+        operator: DoesNotExist
+      - key: openshift.io/deployer.name
+        operator: DoesNotExist
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - podSelector: {}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-ingress
+      ports:
+        - protocol: TCP
+          port: 443
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ai-models
+      ports:
+        - protocol: TCP
+          port: 50051
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-image-registry
+      ports:
+        - protocol: TCP
+          port: 443
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+        # the dns-default backend pods listen on 5353; the ClusterIP
+        # rewrites :53 -> :5353, and policy is evaluated post-DNAT
+        - protocol: UDP
+          port: 5353
+        - protocol: TCP
+          port: 5353
+    - to:
+        - ipBlock:
+            cidr: 172.30.0.1/32  # the Kubernetes API service IP
+      ports:
+        - protocol: TCP
+          port: 443

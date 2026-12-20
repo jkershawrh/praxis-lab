@@ -17,6 +17,7 @@ kind: Kustomization
 namespace: qs-factory
 
 resources:
+  - netpol-hardening.yaml
   - ../base
   - namespace.yaml
 
