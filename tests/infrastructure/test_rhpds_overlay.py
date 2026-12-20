@@ -1,6 +1,8 @@
+import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 
@@ -9,8 +11,11 @@ OVERLAY = ROOT / "deploy/kustomize/overlays/rhpds"
 
 
 def render():
+    kubectl = shutil.which("kubectl") or shutil.which("oc")
+    if not kubectl:
+        pytest.skip("kubectl/oc not on PATH — cannot render the RHPDS overlay")
     result = subprocess.run(
-        ["kubectl", "kustomize", str(OVERLAY)],
+        [kubectl, "kustomize", str(OVERLAY)],
         check=True,
         capture_output=True,
         text=True,

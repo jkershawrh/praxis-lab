@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
+import sys
 import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,14 +33,28 @@ def main() -> int:
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     root = Path(args.output) / f"praxis-evidence-{stamp}"
-    root.mkdir(parents=True, exist_ok=False)
+    try:
+        root.mkdir(parents=True, exist_ok=False)
+    except FileExistsError:
+        # Two invocations within the same second (wrapper, retry loop) used
+        # to crash here. Disambiguate instead of failing.
+        root = Path(args.output) / f"praxis-evidence-{stamp}-{os.getpid()}"
+        root.mkdir(parents=True, exist_ok=False)
 
-    checks = []
-    for resource in SAFE_RESOURCES:
-        result = run("oc", "-n", args.project, "get", resource, "-o", "yaml")
-        filename = resource.replace("/", "-") + ".yaml"
-        (root / filename).write_text(result.stdout if result.returncode == 0 else result.stderr)
-        checks.append({"resource": resource, "passed": result.returncode == 0})
+    try:
+        checks = []
+        for resource in SAFE_RESOURCES:
+            result = run("oc", "-n", args.project, "get", resource, "-o", "yaml")
+            base_name = resource.replace("/", "-")
+            if result.returncode == 0:
+                (root / f"{base_name}.yaml").write_text(result.stdout)
+            else:
+                # Never write an error into a *.yaml file: a consumer would
+                # try to parse it as YAML. Errors are separate artifacts.
+                (root / f"{base_name}.error.txt").write_text(result.stderr)
+            checks.append({"resource": resource, "passed": result.returncode == 0})
+    except FileNotFoundError as error:
+        sys.exit(f"error: {error.filename} is not on PATH — install or log in first")
 
     identity = run("oc", "whoami")
     summary = {

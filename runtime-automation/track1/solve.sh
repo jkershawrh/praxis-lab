@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Anchor to the repo root: `oc apply -k deploy/kustomize/base` below is
+# relative, and running this script from its own directory used to fail
+# with a confusing oc error instead of applying anything.
+cd "$(dirname "$0")/../.."
+
 project_name="${PROJECT_NAME:-praxis-ai-gateway}"
 lab_key="${LAB_MODEL_API_KEY:-track1-mock-only}"
 

@@ -2,6 +2,7 @@
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import hmac
 import os
 import time
 import uuid
@@ -42,14 +43,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         expected = os.environ.get("EXPECTED_API_KEY", "")
         supplied = self.headers.get("Authorization", "")
-        if expected and supplied != f"Bearer {expected}":
+        if expected and not hmac.compare_digest(supplied, f"Bearer {expected}"):
             self.respond(401, {"error": {"message": "unauthorized", "type": "authentication_error"}})
             return
 
         try:
             length = int(self.headers.get("Content-Length", "0"))
             payload = json.loads(self.rfile.read(length) or b"{}")
-        except (ValueError, json.JSONDecodeError):
+        except ValueError:  # JSONDecodeError subclasses this; the tuple was redundant
             self.respond(400, {"error": {"message": "invalid JSON", "type": "invalid_request_error"}})
             return
 
@@ -70,6 +71,11 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     port = int(os.environ.get("PORT", "8000"))
+    if not os.environ.get("EXPECTED_API_KEY"):
+        # The deployed manifest always sets it; a local run that forgets
+        # silently accepts every request, which is exactly what a learner
+        # copying this file should be warned about.
+        print("WARNING: EXPECTED_API_KEY is unset — accepting all requests", flush=True)
     ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
 
 

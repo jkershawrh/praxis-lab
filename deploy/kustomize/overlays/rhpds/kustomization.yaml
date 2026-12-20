@@ -1,5 +1,8 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
+# Inherits the base's pinned namespace (praxis-ai-gateway). PROJECT_NAME in
+# deploy/rhpds/deploy.sh must match: if you deploy under a different name,
+# override it here with `namespace: <name>` so renders and live agree.
 resources:
   - ../../base
   - network-policy-rhpds.yaml
