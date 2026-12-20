@@ -1,5 +1,9 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
+# Pinned so `oc apply -k` cannot silently install this stack into whatever
+# project the workstation happens to have selected — the exact failure mode
+# demo/install/README.md documents ("the config was in the wrong namespace").
+namespace: praxis-ai-gateway
 resources:
   - praxis-config.yaml
   - praxis-deployment.yaml

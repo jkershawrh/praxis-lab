@@ -2,6 +2,14 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: praxis-ai-allow-rhpds-traffic
+  annotations:
+    description: >-
+      Egress to TCP/443 is deliberately destination-unrestricted: the RHPDS
+      model endpoint is only known at render time (MODEL_BASE_URL). This is
+      the widest hole in the otherwise tight base policy set — documented in
+      deploy/README.md. Scoping it requires rendering the policy from
+      render_config.py with the endpoint, or an ipBlock allow-list per
+      environment.
 spec:
   podSelector:
     matchLabels:

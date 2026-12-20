@@ -42,3 +42,18 @@ python3 clients/python/client.py
 ```
 
 OpenShift authorization governs who can create the port-forward. A public application Route is intentionally absent from the RHPDS overlay until an OAuth/OIDC ingress boundary is added and tested.
+
+## Egress scope on the RHPDS overlay
+
+The RHPDS overlay's egress rule allows TCP/443 to **any** destination
+(`network-policy-rhpds.yaml`): the model endpoint is only known at render
+time (`MODEL_BASE_URL`), so the policy cannot name it statically. This is
+deliberately the widest hole in an otherwise tight policy set. Two options
+exist for narrowing it, in order of preference:
+
+1. render the policy from `deploy/rhpds/render_config.py` with the parsed
+   endpoint (host/ipBlock) so it is scoped per environment;
+2. an environment-specific allow-list patch in the overlay.
+
+Until one of those is done, treat the gateway pod as able to reach any
+443 endpoint on the cluster network and beyond.

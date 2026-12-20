@@ -47,8 +47,11 @@ def test_track1_validator_reports_green_and_exits_zero_when_all_checks_pass(monk
     report = json.loads(stdout.getvalue())
     assert report["track"] == 1
     assert report["state"] == "green"
-    assert len(report["checks"]) == 7
+    assert len(report["checks"]) == 8
     assert all(check["passed"] for check in report["checks"])
+    # the secret-key check must never carry the value as evidence
+    key_check = next(c for c in report["checks"] if "api-key key" in c["name"])
+    assert key_check["evidence"] == "value omitted by design"
 
 
 def test_track1_validator_reports_red_and_exits_nonzero_when_a_check_fails(monkeypatch):
