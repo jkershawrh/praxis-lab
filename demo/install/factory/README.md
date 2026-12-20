@@ -262,7 +262,7 @@ tokens/minute while `maas-unlimited` (100,000,000 tokens/hour since 2026-12-17,
 |---|---|
 | `Route`, learner UI | reach the gateway with `oc port-forward` only |
 | Alerting | nothing here alerts anyone. There is no `AlertmanagerConfig`, no receiver and no rule in this namespace, so a failing stack looks the same as a quiet one. The user-workload `Alertmanager` *would* select an `AlertmanagerConfig` placed here (its namespace selector is `openshift.io/user-monitoring NotIn [false]`), but there is nothing to send to and no rule worth sending — the demo's two rules key off its own `CronJob`, which this overlay deletes. What it takes is an `AlertmanagerConfig` with a receiver you own, a `PodMonitor` for `:metrics` behind the `openshift.io/user-monitoring: "true"` label, and rules about *this* stack. |
-| `NetworkPolicy` | every pod here can reach every pod anywhere; this namespace is not a security boundary |
+| `NetworkPolicy` | ~~every pod here can reach every pod anywhere; this namespace is not a security boundary~~ **Added 2026-12-20**: default-deny + allow matrix, same as the demo overlay (`netpol-hardening.yaml` in this kustomization; evidence in `../overlays/rhgaudi3s2/evidence/2026-12-20-netpol-hardening.md`) |
 | `ResourceQuota` / `LimitRange` | one runaway replica can take node capacity; requests are 100m/128Mi (Praxis) and 50m/128Mi (shim), so keep replicas at 1 |
 | Own MaaS subscription | shared ceiling, see above |
 | `CronJob` canary | no scheduled check runs in this namespace |
