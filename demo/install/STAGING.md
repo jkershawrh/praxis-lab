@@ -357,6 +357,16 @@ that rate, so the pool cannot exhaust the ceiling in under ~5 hours of continuou
 maximum load. At ~132 tokens/request that is ~210 rps of allowed demo traffic
 against a ~39 rps engine ceiling: the engines bind, not the quota.
 
+**2026-12-20: the factory tenant has its own subscription.**
+`maas-quickstart-tenant` (10M tokens/hour per model, priority 30) covers
+`qs-factory` — the product components, the cross-lab endpoints, and any
+seat traffic through them — so a tenant burst no longer spends the demo
+canary's budget. The tenant key is recorded (id and `expiresAt`
+2027-03-20) in
+`overlays/rhgaudi3s2/evidence/2026-12-20-tenant-subscription-rotation.md`.
+The demo (`agma-spike`) stays on `maas-unlimited` deliberately: the
+canary's budget behavior is part of what it demonstrates.
+
 The limit used to be a tester-facing rule — 1M/hour is ~2.1 rps sustained, so one
 person's load test starved everyone else for the rest of the hour. That is no
 longer true by budget. It is still true that a soak excludes other testers for
