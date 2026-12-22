@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Praxis Pipeline — Prompt → Orderable Lab</title>
+<meta name="description" content="Proven pipeline: prompt → factory init --from-prompt → QuickStart → Lab → Catalog → Live on Flightpath (Red Hat + Intel)">
+<style>
+  :root{
+    --red:#cc0000; --red-dark:#a30000; --intel:#0068b5; --intel-light:#00a6ed;
+    --bg:#f8f9fb; --card:#ffffff; --muted:#6b7280; --border:#e5e7eb;
+    --green:#16a34a; --green-bg:#dcfce7; --amber:#d97706; --ink:#111827;
+    --code-bg:#0f172a; --code-fg:#e2e8f0; --radius:14px;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:var(--ink);background:var(--bg);line-height:1.5}
+  a{color:var(--intel);text-decoration:none} a:hover{text-decoration:underline}
+  /* header */
+  .hero{background:linear-gradient(135deg,#0f172a 0%,#1e3a5f 55%,#0b5fa8 100%);color:#fff;padding:36px 20px 28px;position:relative;overflow:hidden}
+  .hero::after{content:"";position:absolute;inset:0;background:radial-gradient(600px 200px at 85% 20%,rgba(255,255,255,.08),transparent 60%)}
+  .wrap{max-width:1120px;margin:0 auto;position:relative}
+  .hero h1{margin:0 0 8px;font-size:28px;letter-spacing:-.02em}
+  .hero h1 span{font-weight:400;opacity:.9}
+  .hero p{margin:0;max-width:860px;opacity:.9;font-size:14.5px;line-height:1.6}
+  .hero .meta{margin-top:14px;display:flex;flex-wrap:wrap;gap:8px}
+  .pill{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:999px;font-size:12px;font-weight:600;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.2);backdrop-filter:blur(6px)}
+  .pill b{font-weight:700}
+  .pill.red{background:#fff;color:var(--red);border-color:#fff}
+  .pill.blue{background:#fff;color:var(--intel);border-color:#fff}
+  /* nav */
+  .toc{max-width:1120px;margin:14px auto 0;padding:0 20px;display:flex;flex-wrap:wrap;gap:8px}
+  .toc a{font-size:12px;font-weight:600;padding:7px 10px;border-radius:999px;background:var(--card);border:1px solid var(--border);color:var(--ink)}
+  .toc a:hover{border-color:var(--intel-light)}
+  /* layout */
+  main{max-width:1120px;margin:18px auto 40px;padding:0 20px}
+  .grid{display:grid;gap:16px}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:18px 18px}
+  .card h2{margin:0 0 6px;font-size:18px;letter-spacing:-.01em;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .card h3{margin:14px 0 6px;font-size:14px}
+  .kicker{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+  .step-num{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:999px;background:var(--ink);color:#fff;font-size:12px;font-weight:800;flex:0 0 26px}
+  .step-num.red{background:var(--red)}
+  .step-num.blue{background:var(--intel)}
+  .badge{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:999px;font-size:11px;font-weight:700;border:1px solid var(--border);background:#fff}
+  .badge.green{color:var(--green);background:var(--green-bg);border-color:#bbf7d0}
+  .badge.amber{color:var(--amber);background:#fef3c7;border-color:#fde68a}
+  .badge.live::before{content:"●";color:var(--green);font-size:10px}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media(max-width:860px){ .two{grid-template-columns:1fr} .hero h1{font-size:22px} }
+  .code{position:relative;background:var(--code-bg);color:var(--code-fg);border-radius:10px;padding:12px 12px;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12.5px;line-height:1.55;overflow:auto;white-space:pre;word-wrap:normal}
+  .code.small{font-size:11.5px}
+  .copy{position:absolute;top:8px;right:8px;font-size:11px;padding:4px 8px;border-radius:6px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.08);color:#fff;cursor:pointer}
+  .copy:hover{background:rgba(255,255,255,.18)}
+  .thumb{width:100%;height:180px;object-fit:contain;background:#f3f4f6;border:1px solid var(--border);border-radius:10px;padding:8px}
+  .kv{display:grid;grid-template-columns:160px 1fr;gap:6px;font-size:12.5px}
+  .kv dt{color:var(--muted);font-weight:600}
+  .kv dd{margin:0}
+  table{width:100%;border-collapse:collapse;font-size:12.5px}
+  th,td{border:1px solid var(--border);padding:7px 8px;text-align:left}
+  th{background:#f9fafb;font-weight:700}
+  .note{font-size:12px;color:var(--muted);background:#f9fafb;border:1px dashed var(--border);border-radius:10px;padding:10px 12px}
+  .route{border:1px solid var(--border);border-radius:12px;padding:12px;background:#fff}
+  .route h4{margin:0 0 6px;font-size:13px}
+  .route .url{font-family:monospace;font-size:11.5px;word-break:break-all;color:var(--intel)}
+  textarea{width:100%;min-height:96px;border:1px solid var(--border);border-radius:10px;padding:10px 12px;font-size:13px;font-family:inherit;resize:vertical}
+  .btn{display:inline-flex;align-items:center;gap:6px;padding:9px 14px;border-radius:10px;border:1px solid var(--ink);background:var(--ink);color:#fff;font-weight:700;font-size:13px;cursor:pointer}
+  .btn:hover{background:#1f2937}
+  .btn.secondary{background:#fff;color:var(--ink)}
+  .btn.secondary:hover{background:#f3f4f6}
+  .cols4{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+  @media(max-width:860px){ .cols4{grid-template-columns:1fr 1fr} }
+  footer{max-width:1120px;margin:0 auto 30px;padding:0 20px;color:var(--muted);font-size:12px}
+  hr.sep{border:none;border-top:1px solid var(--border);margin:14px 0}
+  .template{font-family:monospace;font-size:12px;background:#f3f4f6;padding:2px 6px;border-radius:6px}
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <div class="wrap">
+    <div class="kicker" style="color:rgba(255,255,255,.7)">Red Hat OpenShift AI × Intel Accelerator &nbsp;·&nbsp; Flightpath</div>
+    <h1>Praxis Pipeline <span>— Prompt to Orderable Lab</span></h1>
+    <p>
+      Proven factory: natural-language prompt → <b>QuickStart</b> (dedup, 14-section README, chart, <code style="background:rgba(255,255,255,.14);padding:1px 5px;border-radius:4px">architecture.svg</code>, all stages GREEN) →
+      <b>Lab</b> (variable-N QuickStarts via <code style="background:rgba(255,255,255,.14);padding:1px 5px;border-radius:4px">port-to-lab.sh</code>) → <b>Catalog intake &amp; validation</b> → <b>Render → Live on Flightpath</b> (on-cluster builds + Helm install) →
+      governed / metered / audited inference with <span class="template" style="background:rgba(255,255,255,.15);color:#fff;border:1px solid rgba(255,255,255,.25)">${inference_endpoint}</span> templating — no hard-coded hosts.
+    </p>
+    <div class="meta">
+      <span class="pill red"><b>Red Hat</b> OpenShift AI</span>
+      <span class="pill blue"><b>Intel</b> Xeon + Gaudi accelerator</span>
+      <span class="pill">Flightpath candidate</span>
+      <span class="pill">On-cluster builds</span>
+      <span class="pill">Helm + Argo</span>
+    </div>
+  </div>
+</header>
+
+<nav class="toc">
+  <a href="#prompt">1 Prompt</a>
+  <a href="#qs">2 QuickStart</a>
+  <a href="#lab">3 Lab</a>
+  <a href="#orderable">4 Orderable</a>
+  <a href="#live">5 Live Output</a>
+  <a href="#repos">Repos &amp; Scale</a>
+</nav>
+
+<main class="grid">
+
+  <!-- SECTION 1 -->
+  <section id="prompt" class="card">
+    <h2><span class="step-num red">1</span> Prompt → Factory <span class="badge">factory init --from-prompt</span> <span class="badge">--force dedup</span></h2>
+    <p style="margin:6px 0 10px;color:var(--muted);font-size:13px">
+      Enter a lab intent. The factory scaffolds a QuickStart via <code>factory init --from-prompt</code> (with <code>--force</code> reuse), then QS validation must go all-GREEN before promotion.
+    </p>
+    <label class="kicker" for="promptInput">Prompt input</label>
+    <textarea id="promptInput" placeholder="Detect model output drift with statistical canaries and auto-rollback deployments on OpenShift with Intel accelerator">Detect model output drift with statistical canaries and auto-rollback deployments on OpenShift with Intel accelerator</textarea>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+      <button class="btn" id="runBtn">▶ Run Pipeline (demo)</button>
+      <button class="btn secondary" id="checkBtn">Check GitHub repos</button>
+      <span id="promptStatus" style="font-size:12px;color:var(--muted);align-self:center"></span>
+    </div>
+    <div id="promptResult" class="note" style="margin-top:12px;display:none"></div>
+    <div class="two" style="margin-top:12px">
+      <div class="note">
+        <b>What the demo does:</b> no backend — shows static example outputs for the drift-canary lineage that already went 1-seat live. “Check GitHub repos” does a lightweight <code>api.github.com/repos/…</code> existence check in-browser.
+      </div>
+      <div class="code small">factory init --from-prompt \
+  --prompt "Detect model output drift..." \
+  --force
+# → scaffolds drift-canary-quickstart
+# → dedup: reuses existing chart/README if present
+# → QS: 14-section README + architecture.svg + chart
+# → make test-all → ALL STAGES GREEN
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 2 -->
+  <section id="qs" class="card">
+    <h2><span class="step-num">2</span> QuickStart Stage <span class="badge green">make test-all GREEN</span> <span class="badge green">helm lint PASS</span></h2>
+    <p style="margin:6px 0 8px;color:var(--muted);font-size:13px">
+      Drift-canary QuickStart — the example that went all the way to 1-seat on Flightpath.
+    </p>
+    <div class="two">
+      <div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <span class="badge green">14-section README</span>
+          <span class="badge">chart/ ready</span>
+          <span class="badge">Intel accelerator profile</span>
+        </div>
+        <h3 style="margin:0 0 4px">Catch drift before users do: canary-gated rollback</h3>
+        <p style="margin:0 0 8px;font-size:13px;color:#374151">
+          Statistical canaries watch model outputs for drift; a gate triggers automatic rollback on OpenShift.
+          Built for Intel Xeon + Intel Gaudi with OpenShift AI routing via <span class="template">${inference_endpoint}</span>.
+        </p>
+        <div class="kv" style="margin:8px 0">
+          <dt>Repo</dt><dd><a href="https://github.com/jkershawrh/drift-canary-quickstart" target="_blank" rel="noopener">github.com/jkershawrh/drift-canary-quickstart</a></dd>
+          <dt>H1</dt><dd><em>Catch drift before users do: canary-gated rollback</em></dd>
+          <dt>Path</dt><dd><code>drift-canary-quickstart/</code> in factory</dd>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">
+          <a class="btn secondary" href="https://github.com/jkershawrh/drift-canary-quickstart" target="_blank" rel="noopener">View Repo ↗</a>
+          <button class="btn secondary" data-copy="git clone https://github.com/jkershawrh/drift-canary-quickstart.git">Copy git clone</button>
+        </div>
+        <div class="code small" style="margin-top:8px">git clone https://github.com/jkershawrh/drift-canary-quickstart.git
+helm lint ./chart
+make test-all   # → ALL STAGES GREEN
+        </div>
+        <h3>Env var preview</h3>
+        <table>
+          <tr><th>Var</th><th>Example</th><th>Notes</th></tr>
+          <tr><td><code>INFERENCE_ENDPOINT</code></td><td class="template">${inference_endpoint}</td><td>Templated — no hard-coded host</td></tr>
+          <tr><td><code>DRIFT_THRESHOLD</code></td><td><code>0.12</code></td><td>Canary gate threshold</td></tr>
+          <tr><td><code>ROLLBACK_ENABLED</code></td><td><code>true</code></td><td>Auto-rollback on breach</td></tr>
+          <tr><td><code>INTEL_ACCELERATOR</code></td><td><code>gaudi</code></td><td>Xeon / Gaudi selector</td></tr>
+        </table>
+      </div>
+      <div>
+        <div class="kicker" style="margin-bottom:6px">Architecture</div>
+        <img class="thumb" id="qsArch" alt="architecture.svg thumbnail" src="https://raw.githubusercontent.com/jkershawrh/drift-canary-quickstart/main/docs/images/architecture.svg"
+             onerror="this.style.display='none';document.getElementById('qsArchFallback').style.display='block'">
+        <div id="qsArchFallback" class="note" style="display:none">architecture.svg not found at <code>docs/images/architecture.svg</code> — check repo.</div>
+        <div style="margin-top:10px" class="note">
+          Chart lives at <code>chart/</code> in the QuickStart repo. Helm lint badge is validated locally via <code>helm lint</code>; CI badge placeholder — wire to your org’s workflow when ready.
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+          <span class="badge green">helm lint ✓</span>
+          <span class="badge green">RAG GREEN</span>
+          <span class="badge">OpenShift AI</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 3 -->
+  <section id="lab" class="card">
+    <h2><span class="step-num blue">3</span> Lab Stage — variable-N composition <span class="badge">port-to-lab.sh</span> <span class="badge">reuse</span></h2>
+    <p style="margin:6px 0 8px;color:var(--muted);font-size:13px">
+      <code>port-to-lab.sh</code> composes N QuickStarts into a Lab repo (lab reuses chart + intake scaffolding).
+      Example: <b>Drift Lab (N=2)</b> — drift-canary + semantic-routing.
+    </p>
+    <div class="two">
+      <div>
+        <h3 style="margin:0 0 4px">Drift Lab</h3>
+        <div class="kv">
+          <dt>Repo</dt><dd><a href="https://github.com/jkershawrh/drift-lab" target="_blank" rel="noopener">github.com/jkershawrh/drift-lab</a></dd>
+          <dt>H1</dt><dd><em>Drift Lab</em></dd>
+          <dt>N</dt><dd>2 — drift-canary + semantic-routing</dd>
+          <dt>Build</dt><dd>on-cluster builds + Helm install</dd>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">
+          <a class="btn secondary" href="https://github.com/jkershawrh/drift-lab" target="_blank" rel="noopener">View Lab Repo ↗</a>
+          <button class="btn secondary" data-copy="git clone https://github.com/jkershawrh/drift-lab.git">Copy git clone</button>
+        </div>
+        <div class="code small">./port-to-lab.sh drift-canary semantic-routing --lab-name drift-lab
+# variable-N: same script for N=1..N
+# reuses lab chart + catalog scaffold
+
+git clone https://github.com/jkershawrh/drift-lab.git
+helm lint ./chart
+        </div>
+        <h3>Paths</h3>
+        <table>
+          <tr><th>Mode</th><th>Behavior</th></tr>
+          <tr><td><span class="badge">Non-governed</span></td><td>Direct scale path — no gate, fast iteration</td></tr>
+          <tr><td><span class="badge green">Governed</span></td><td>Via Praxis — policy gate + metered + audited (leave-artifacts)</td></tr>
+        </table>
+      </div>
+      <div>
+        <div class="kicker">Chart dependencies</div>
+        <div class="code small">chart/
+  Chart.yaml        # drift-lab umbrella
+  values.yaml      # inference_endpoint: ${inference_endpoint}
+  templates/
+    _helpers.tpl
+    deployment.yaml
+    service.yaml
+    route.yaml     # Flightpath Routes (candidate)
+dependencies (example):
+  - drift-canary-quickstart (subchart / service)
+  - semantic-routing (subchart / service)
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+          <span class="badge green">helm lint ✓</span>
+          <span class="badge">N=2 composed</span>
+          <span class="badge">reuse ✓</span>
+        </div>
+        <div class="note" style="margin-top:10px">
+          Lab reuses intake: catalog scaffold + <code>catalog-onboarding/*.yaml</code> is generated once and patched on re-runs.
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SECTION 4 -->
+  <section id="orderable" class="card">
+    <h2><span class="step-num red">4</span> Orderable — Catalog → Flightpath <span class="badge green">validate PASS</span> <span class="badge">1 → 5 → 25 promotion</span></h2>
+    <p style="margin:6px 0 10px;color:var(--muted);font-size:13px">
+      Catalog intake → <code>validate</code> pass → render → live Routes on Flightpath. Ordering is OAuth-gated — dashboard shows the equivalent <code>helm install</code> and curl contract.
+    </p>
+
+    <h3>Catalog intake</h3>
+    <div class="two">
+      <div class="route">
+        <h4>Intake YAML (Launchpad)</h4>
+        <div class="url"><a href="https://github.com/jkershawrh/intel-ai-launchpad/blob/merge/flightpath-migration-to-main/catalog-onboarding/drift-lab.yaml" target="_blank" rel="noopener">intel-ai-launchpad/catalog-onboarding/drift-lab.yaml</a></div>
+        <div class="note" style="margin-top:8px">Governed example also: <a href="https://github.com/jkershawrh/intel-ai-launchpad/blob/merge/flightpath-migration-to-main/catalog-onboarding/governed-inference-lab.yaml" target="_blank" rel="noopener">governed-inference-lab.yaml</a> — same pipeline shape.</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+          <span class="badge green">validate PASS</span>
+          <span class="badge">catalog scaffold ✓</span>
+        </div>
+      </div>
+      <div class="route">
+        <h4>Order (Launchpad catalog)</h4>
+        <div class="url"><a href="https://launchpad-candidate.apps.flightpath.fm2aihpcsed.com" target="_blank" rel="noopener">launchpad-candidate.apps.flightpath.fm2aihpcsed.com</a> — Catalog</div>
+        <div class="note" style="margin-top:8px">
+          Ordering API is OAuth-gated. Workshop default: <code>workshop_provision_concurrency: 2</code> — “Order 1 seat” provisions via Helm/Argo.
+          Equivalent CLI (proven):
+        </div>
+        <div class="code small" style="margin-top:8px">helm install drift-lab ./chart \
+  --namespace $PROJECT \
+  --set inference_endpoint=https://praxis-ai-praxis-ai-gateway.apps.rhgaudi3s2.fm2aihpcsed.com
+# $PROJECT = your Flightpath candidate namespace
+# template var — no hard-coded host in chart
+        </div>
+      </div>
+    </div>
+
+    <h3>Live Routes (public, proven)</h3>
+    <div class="grid">
+      <div class="route">
+        <h4>Governed chain (via Praxis) <span class="badge live">LIVE</span></h4>
+        <div class="url">https://governed-inference-lab-launchpad-flightpath-candidate.apps.flightpath.fm2aihpcsed.com/v1/chat/completions</div>
+        <div class="code small" style="margin-top:8px"><button class="copy" data-copy-target="curlGov">Copy</button><span id="curlGov">curl -sk -H "X-Lab-Caller: alice" -H "Content-Type: application/json" \
+  -d '{"model":"test","messages":[{"role":"user","content":"hello"}]}' \
+  https://governed-inference-lab-launchpad-flightpath-candidate.apps.flightpath.fm2aihpcsed.com/v1/chat/completions -D -</span></div>
+        <div class="note" style="margin-top:8px">
+          Expected response headers: <code>X-Router-Label: SIMPLE</code> · <code>X-Meter-Cost</code> · <code>X-Gate-Verdict: pass</code> · <code>X-Drift-Score</code> (when canary active) — plus spend/audit leave-artifacts endpoints (see Live Output).
+        </div>
+      </div>
+      <div class="route">
+        <h4>Drift chain <span class="badge live">LIVE</span></h4>
+        <div class="url">https://drift-lab-launchpad-flightpath-candidate.apps.flightpath.fm2aihpcsed.com/v1/chat/completions</div>
+        <div class="code small"><button class="copy" data-copy-target="curlDrift">Copy</button><span id="curlDrift">curl -sk -H "X-Lab-Caller: alice" -H "Content-Type: application/json" \
+  -d '{"model":"test","messages":[{"role":"user","content":"hello"}]}' \
+  https://drift-lab-launchpad-flightpath-candidate.apps.flightpath.fm2aihpcsed.com/v1/chat/completions -D -</span></div>
+        <div class="note" style="margin-top:8px">Proven header: <code>x-drift-canary-label</code> — see Live Output below.</div>
+      </div>
+      <div class="route">
+        <h4>Gradio UI (frontend) <span class="badge">Route</span></h4>
+        <div class="url">https://drift-lab-frontend-launchpad-flightpath-candidate.apps.flightpath.fm2aihpcsed.com/ &nbsp; <span style="color:var(--muted)">(pattern — verify Route name in lab chart)</span></div>
+        <div class="note" style="margin-top:8px">UI Route follows <code>drift-lab-frontend-…</code> naming — confirm via <code>oc get route -n $PROJECT</code>.</div>
+      </div>
+    </div>
+
+    <h3>Spend &amp; audit (leave-artifacts)</h3>
+    <div class="code small">curl -sk https://governed-inference-lab-launchpad-flightpath-candidate.apps.flightpath.fm2aihpcsed.com/spend/alice
+curl -sk https://governed-inference-lab-launchpad-flightpath-candidate.apps.flightpath.fm2aihpcsed.com/audit?caller=alice
+# governed chain — metered + audited; non-governed path skips gate
+    </div>
+  </section>
+
+  <!-- SECTION 5 -->
+  <section id="live" class="card">
+    <h2><span class="step-num">5</span> Live Output — captured <span class="badge live">headers verified</span></h2>
+    <p style="margin:6px 0 8px;color:var(--muted);font-size:13px">
+      Real curl header excerpts we captured from Flightpath Routes. These are the contract the Orderable must preserve.
+    </p>
+    <div class="two">
+      <div>
+        <h3>governed-inference-lab (governed chain)</h3>
+        <div class="code small">HTTP/1.1 200 OK
+x-router-label: SIMPLE
+x-meter-cost: 0.000020
+x-gate-verdict: pass
+# (body: OpenAI-compatible chat.completions JSON)
+
+GET /spend/alice
+{"cost": 4e-05, "tokens": 4, "requests": 5}
+# audit endpoint also live — leave-artifacts
+        </div>
+        <div class="note" style="margin-top:8px">
+          Proven set: <code>X-Router-Label: SIMPLE</code> · <code>X-Meter-Cost: 0.000020</code> · <code>X-Gate-Verdict: pass</code> · spend <code>cost 4e-05 tokens 4 requests 5</code>.
+          Additional governed headers (e.g. <code>X-Drift-Score</code>) appear when drift canary is active — see drift chain.
+        </div>
+      </div>
+      <div>
+        <h3>drift-lab (drift chain)</h3>
+        <div class="code small">HTTP/1.1 200 OK
+x-drift-canary-label: &lt;label&gt;
+# + OpenAI-compatible body
+
+# UI (Gradio)
+GET https://drift-lab-frontend-launchpad-flightpath-candidate.apps.flightpath.fm2aihpcsed.com/
+# → 200 (verify Route name via oc get route)
+        </div>
+        <div class="note" style="margin-top:8px">
+          Drift chain’s distinguishing header is <code>x-drift-canary-label</code> — canary classification surface.
+          Promotion path: <b>1 → 5 → 25 seats</b> preserves these headers; spend/audit remain on governed chain.
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- FOOTER LINKS -->
+  <section id="repos" class="card">
+    <h2>Repos &amp; Scale</h2>
+    <div class="cols4" style="margin-top:8px">
+      <div>
+        <div class="kicker">Live Labs (GH)</div>
+        <ul style="margin:6px 0 0 18px;font-size:13px">
+          <li><a href="https://github.com/jkershawrh/drift-lab" target="_blank" rel="noopener">drift-lab</a></li>
+          <li><a href="https://github.com/jkershawrh/governed-inference-lab" target="_blank" rel="noopener">governed-inference-lab</a></li>
+          <li><a href="https://github.com/jkershawrh/intel-ai-launchpad" target="_blank" rel="noopener">intel-ai-launchpad</a> (catalog)</li>
+        </ul>
+      </div>
+      <div>
+        <div class="kicker">QuickStarts (GH)</div>
+        <ul style="margin:6px 0 0 18px;font-size:13px">
+          <li><a href="https://github.com/jkershawrh/drift-canary-quickstart" target="_blank" rel="noopener">drift-canary-quickstart</a></li>
+          <li><a href="https://github.com/jkershawrh/semantic-routing-quickstart" target="_blank" rel="noopener">semantic-routing-quickstart</a> <span style="color:var(--muted)">(if present)</span></li>
+          <li><a href="https://github.com/search?q=org%3Ajkershawrh+quickstart" target="_blank" rel="noopener">… more quickstarts</a></li>
+        </ul>
+      </div>
+      <div>
+        <div class="kicker">Scale / FinOps / Agency</div>
+        <ul style="margin:6px 0 0 18px;font-size:13px">
+          <li><a href="https://github.com/jkershawrh/praxis-lab" target="_blank" rel="noopener">praxis-lab</a> (this repo)</li>
+          <li><a href="https://github.com/jkershawrh/intel-ai-launchpad" target="_blank" rel="noopener">launchpad — scale &amp; finops</a></li>
+          <li><a href="https://github.com/search?q=org%3Ajkershawrh+trusted+OR+agency" target="_blank" rel="noopener">trusted-agency GH</a></li>
+        </ul>
+      </div>
+      <div>
+        <div class="kicker">Docs</div>
+        <ul style="margin:6px 0 0 18px;font-size:13px">
+          <li><a href="https://github.com/jkershawrh/praxis-lab" target="_blank" rel="noopener">praxis-lab README</a></li>
+          <li><a href="https://github.com/jkershawrh/intel-ai-launchpad/blob/merge/flightpath-migration-to-main/catalog-onboarding/drift-lab.yaml" target="_blank" rel="noopener">catalog intake → drift-lab.yaml</a></li>
+        </ul>
+      </div>
+    </div>
+    <hr class="sep">
+    <div class="note">
+      <b>Scale 1 → 5 → 25 + performance benchmark — pending (placeholder for future):</b>
+      single-seat is proven live; multi-seat promotion and benchmark harness are scaffolded in Launchpad and will be linked here when runs complete.
+      No hard-coded hosts beyond the two proven Routes above; everything else uses <span class="template">${inference_endpoint}</span>.
+    </div>
+    <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+      <span class="badge">Red Hat OpenShift AI</span>
+      <span class="badge">Intel Xeon + Gaudi</span>
+      <span class="badge">Flightpath candidate</span>
+      <span class="badge green">validate PASS</span>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <hr class="sep">
+  <div>Praxis Lab — prompt → QuickStart → Lab → Orderable. Intel + Red Hat product story. Template: <span class="template">${inference_endpoint}</span> (e.g. <code>https://praxis-ai-praxis-ai-gateway.apps.rhgaudi3s2.fm2aihpcsed.com</code>).</div>
+  <div style="margin-top:4px">Sales piece — subdued Red Hat + Intel branding. Proven Routes only; no extra hard-coded hosts.</div>
+</footer>
+
+<script>
+// Copy buttons
+document.querySelectorAll('[data-copy]').forEach(btn=>{
+  btn.addEventListener('click', async ()=>{
+    try{ await navigator.clipboard.writeText(btn.getAttribute('data-copy')); btn.textContent='Copied!'; setTimeout(()=>btn.textContent='Copy git clone',1500);}catch(e){ alert(btn.getAttribute('data-copy')); }
+  });
+});
+document.querySelectorAll('[data-copy-target]').forEach(btn=>{
+  btn.addEventListener('click', async ()=>{
+    const id=btn.getAttribute('data-copy-target');
+    const el=document.getElementById(id);
+    const t=el ? el.textContent : '';
+    try{ await navigator.clipboard.writeText(t); btn.textContent='Copied!'; setTimeout(()=>btn.textContent='Copy',1500);}catch(e){ /* ignore */ }
+  });
+});
+
+// Prompt demo + GitHub check
+const promptInput=document.getElementById('promptInput');
+const promptStatus=document.getElementById('promptStatus');
+const promptResult=document.getElementById('promptResult');
+const qsRepos=[
+  'jkershawrh/drift-canary-quickstart',
+  'jkershawrh/drift-lab',
+  'jkershawrh/governed-inference-lab',
+  'jkershawrh/intel-ai-launchpad'
+];
+
+document.getElementById('runBtn').addEventListener('click', ()=>{
+  const v=(promptInput.value||'').trim() || promptInput.placeholder;
+  promptStatus.textContent='Demo — showing static drift-canary lineage';
+  promptResult.style.display='block';
+  promptResult.innerHTML=
+    '<b>Prompt:</b> <code>'+escapeHtml(v)+'</code><br>'+
+    '<b>→ QuickStart:</b> <a href="https://github.com/jkershawrh/drift-canary-quickstart" target="_blank" rel="noopener">drift-canary-quickstart</a> — <em>Catch drift before users do</em> — 14-section README + chart + architecture.svg — <span style="color:#16a34a;font-weight:700">make test-all GREEN</span><br>'+
+    '<b>→ Lab:</b> <a href="https://github.com/jkershawrh/drift-lab" target="_blank" rel="noopener">drift-lab</a> (N=2 via port-to-lab.sh) — chart deps — helm lint ✓<br>'+
+    '<b>→ Orderable:</b> <a href="https://github.com/jkershawrh/intel-ai-launchpad/blob/merge/flightpath-migration-to-main/catalog-onboarding/drift-lab.yaml" target="_blank" rel="noopener">catalog-onboarding/drift-lab.yaml</a> — validate PASS — live Routes below — <code>helm install drift-lab ./chart --namespace $PROJECT --set inference_endpoint=${inference_endpoint}</code>';
+  document.getElementById('qs').scrollIntoView({behavior:'smooth', block:'start'});
+});
+
+document.getElementById('checkBtn').addEventListener('click', async ()=>{
+  promptStatus.textContent='Checking GitHub (api.github.com)…';
+  promptResult.style.display='block';
+  promptResult.innerHTML='Checking…';
+  const rows=await Promise.all(qsRepos.map(async r=>{
+    try{
+      const res=await fetch('https://api.github.com/repos/'+r, {headers:{Accept:'application/vnd.github+json'}});
+      if(res.ok){ const j=await res.json(); return '✅ <a href="https://github.com/'+r+'" target="_blank" rel="noopener">'+r+'</a> — '+(j.description?escapeHtml(j.description.slice(0,90)):'ok'); }
+      if(res.status===404) return '❌ '+r+' — not found (404)';
+      return '⚠️ '+r+' — HTTP '+res.status;
+    }catch(e){ return '⚠️ '+r+' — fetch failed (CORS/offline)'; }
+  }));
+  promptResult.innerHTML='<b>GitHub repo check:</b><br>'+rows.join('<br>')+'<br><span style="color:var(--muted)">Uses browser GitHub API — rate-limited; no token.</span>';
+  promptStatus.textContent='Check done';
+});
+
+function escapeHtml(s){
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+</script>
+</body>
+</html>
