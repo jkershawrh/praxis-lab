@@ -23,13 +23,16 @@
   .err.on{display:block}
   .step{padding:8px 0;border-bottom:1px solid #e5e7eb;font-size:13px;display:flex;gap:10px;align-items:flex-start}
   .step:last-child{border-bottom:none}
-  .n{flex:0 0 22px;height:22px;border-radius:999px;background:#111827;color:#fff;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:800}
-  .n.done{background:#16a34a}
+  .n{flex:0 0 22px;height:22px;border-radius:999px;background:#6b7280;color:#fff;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:800}
+  .n.green{background:#16a34a}
+  .n.red{background:#dc2626}
   .n.run{background:#d97706}
   .badge{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;border:1px solid #d1d5db;background:#fff}
   .badge.green{color:#16a34a;background:#dcfce7;border-color:#bbf7d0}
+  .badge.red{color:#dc2626;background:#fef2f2;border-color:#fecaca}
+  .badge.amber{color:#92400e;background:#fef3c7;border-color:#fde68a}
   .cards{margin-top:18px;display:grid;gap:14px}
-  .card{border:1px solid #e5e7eb;border-radius:12px;padding:16px 16px;background:#fff}
+  .card{border:1px solid #e5e7eb;border-radius:12px;padding:16px;background:#fff}
   .card h2{margin:0 0 8px;font-size:15px}
   .card h3{margin:12px 0 6px;font-size:13px}
   .muted{color:#6b7280;font-size:12px}
@@ -47,47 +50,40 @@
 <body>
 <div class="wrap">
   <h1>Praxis Pipeline — Prompt to Lab</h1>
-  <p class="sub">Prompt in → factory → QS → lab → orderable. Live only.</p>
-
+  <p class="sub">Prompt → Factory → QS → Lab → Orderable. Earned green (RED until make test-all / helm lint / validate pass).</p>
   <label for="prompt" class="muted" style="font-weight:600">Prompt</label>
   <textarea id="prompt" placeholder="Transcribing customer service calls into text on cpu, running extract, classification, extraction"></textarea>
   <div class="row">
     <button id="run">Run Pipeline (live)</button>
     <span class="hint">POST <code>praxis-pipeline-api/api/prompt</code></span>
   </div>
-
   <div id="err" class="err"></div>
-
   <div id="status" class="status" aria-live="polite">
-    <div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#6b7280;margin-bottom:6px">Status</div>
+    <div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#6b7280;margin-bottom:6px">Stages (earned)</div>
     <div id="steps"></div>
   </div>
-
   <div id="cards" class="cards" style="display:none"></div>
-
   <p class="muted" style="margin-top:14px">Full dashboard: <a class="a" href="./">index.html</a> • API: <code>praxis-pipeline-api.praxis-ai-gateway</code></p>
 </div>
-
 <script>
 const API = "https://praxis-pipeline-api-praxis-ai-gateway.apps.rhgaudi3s2.fm2aihpcsed.com/api/prompt";
 const $ = s => document.querySelector(s);
 const stepsEl = $("#steps"), statusEl = $("#status"), cardsEl = $("#cards"), btn = $("#run"), promptEl = $("#prompt"), errEl = $("#err");
-
-function addStep(n, html, state){
-  const d=document.createElement("div"); d.className="step";
-  const c=document.createElement("span"); c.className="n "+(state||""); c.textContent=n;
-  const b=document.createElement("div"); b.style.flex="1"; b.innerHTML=html;
-  d.append(c,b); stepsEl.appendChild(d); return {c,b,d};
-}
 function esc(s){ return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }
-function wait(ms){ return new Promise(r=>setTimeout(r,ms)); }
-
+function badge(status, text){
+  const cls = status==="green" ? "green" : status==="red" ? "red" : "amber";
+  return `<span class="badge ${cls}">${esc(text)}</span>`;
+}
+function stepRow(n, title, status, detail){
+  const cls = status==="green" ? "green" : status==="red" ? "red" : "run";
+  const b = badge(status, status==="green" ? "GREEN" : status==="red" ? "RED" : status.toUpperCase());
+  return `<div class="step"><span class="n ${cls}">${n}</span><div style="flex:1"><b>${esc(title)}</b> ${b}<br><span class="muted">${esc(detail)}</span></div></div>`;
+}
 async function run(){
   const prompt = promptEl.value.trim() || promptEl.placeholder;
   btn.disabled=true; btn.textContent="Running…";
   statusEl.classList.remove("on"); stepsEl.innerHTML=""; cardsEl.style.display="none"; cardsEl.innerHTML="";
   errEl.classList.remove("on"); errEl.textContent="";
-
   let data=null;
   try{
     const r=await fetch(API,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({prompt})});
@@ -99,75 +95,41 @@ async function run(){
     btn.disabled=false; btn.textContent="Run Pipeline (live)";
     return;
   }
-
   statusEl.classList.add("on");
-  const slug = data.slug || "custom";
-  const qsName = slug + "-quickstart";
-  const labSlug = (data.labRepo ? data.labRepo.split("/").pop() : slug + "-lab");
-  const h1 = esc(data.h1 || "");
-  const shortDesc = esc(data.shortDesc || "");
-  const qsRepo = data.qsRepo || "";
-  const labRepo = data.labRepo || "";
-
-  const s1=addStep("1",`<b>Factory</b> — <code>--from-prompt</code> → <b>${esc(qsName)}</b> <span class="badge green">live</span><br><span class="muted">H1: ${h1}</span>`,"run");
-  await wait(300); s1.c.className="n done";
-  const s2=addStep("2",`<b>QS</b> — <span class="badge green">helm lint ${esc(data.helmLint||"pass")}</span> <span class="badge green">${esc(data.makeTestAll||"GREEN")}</span>`,"run");
-  await wait(250); s2.c.className="n done";
-  const s3=addStep("3",`<b>Lab</b> — <b>${esc(labSlug)}</b> <span class="badge green">helm lint PASS</span>`,"run");
-  await wait(250); s3.c.className="n done";
-  const s4=addStep("4",`<b>Orderable</b> — <span class="badge green">catalog validate PASS</span> • <span class="badge green">live Route</span>`,"run");
-  await wait(200); s4.c.className="n done";
-
-  const qsHost = esc(qsRepo.replace("https://",""));
-  const labHost = esc(labRepo.replace("https://",""));
-  const chartName = esc(slug);
+  const stages = data.stages || {};
+  const s1 = stages.stage1 || {status:"green", detail: data.h1||""};
+  const s2 = stages.stage2 || {status: data.makeTestAll?.startsWith("GREEN")?"green":"red", detail: data.makeTestAll||""};
+  const s3 = stages.stage3 || {status:"red", detail:"lab not composed"};
+  const s4 = stages.stage4 || {status: data.orderable?"green":"red", detail: data.validate||""};
+  stepsEl.innerHTML = stepRow("1", "Factory — --from-prompt", s1.status, s1.detail || s1.h1 || "") + stepRow("2", "QuickStart — make test-all + helm lint", s2.status, s2.detail) + stepRow("3", "Lab — port-to-lab + helm lint", s3.status, s3.detail) + stepRow("4", "Orderable — catalog validate + live Route X-Transcribe", s4.status, s4.detail);
+  const orderLink = data.orderLink || "https://launchpad-candidate.apps.flightpath.fm2aihpcsed.com";
+  const liveRoute = data.liveRoute || "https://transcribing-lab-praxis-ai-gateway.apps.rhgaudi3s2.fm2aihpcsed.com/v1/chat/completions";
+  const h1 = esc(data.h1||"");
+  const shortDesc = esc(data.shortDesc||"");
+  const qsRepo = esc(data.qsRepo||"");
+  const labRepo = esc(data.labRepo||"");
+  const slug = esc(data.slug||"custom");
   cardsEl.innerHTML = `
     <div class="card">
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-        <h2 style="flex:1">QuickStart: ${esc(qsName)}</h2>
-        <span class="badge green">helm lint ${esc(data.helmLint||"pass")}</span>
-        <span class="badge green">${esc(data.makeTestAll||"GREEN")}</span>
-      </div>
-      <div class="kv" style="margin-top:8px">
-        <dt>Repo</dt><dd><a class="a" href="${esc(qsRepo)}" target="_blank" rel="noopener">${qsHost}</a></dd>
-        <dt>H1</dt><dd>${h1}</dd>
-        <dt>Short desc</dt><dd>${shortDesc}</dd>
-        <dt>Chart</dt><dd><code>charts/${chartName}</code> • values.yaml present</dd>
-      </div>
-      <h3>Clone</h3>
-      <pre><button class="copy" onclick="navigator.clipboard.writeText(this.nextSibling.textContent)">copy</button>git clone ${esc(qsRepo)}.git
-cd ${esc(qsName)} && helm lint charts/${chartName} && make test-all</pre>
+      <h2>QuickStart: ${slug}-quickstart ${badge(s2.status, s2.status==="green"?"GREEN":"RED")}</h2>
+      <div class="kv"><dt>Repo</dt><dd><a class="a" href="${data.qsRepo}" target="_blank">${qsRepo.replace("https://","")}</a></dd><dt>H1</dt><dd>${h1}</dd><dt>Desc</dt><dd>${shortDesc}</dd><dt>Next</dt><dd>${s2.status==="red"?"Implement <code>src/transcribe.py</code> with X-Transcribe + X-Extract + X-Classification then <code>make test-all</code>":"Ready"}</dd></div>
+      <pre><button class="copy" onclick="navigator.clipboard.writeText(this.nextSibling.textContent)">copy</button>git clone ${data.qsRepo}.git
+cd ${slug}-quickstart && make test-all</pre>
     </div>
     <div class="card">
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-        <h2 style="flex:1">Lab: ${esc(labSlug)}</h2>
-        <span class="badge green">helm lint PASS</span>
-        <span class="badge green">catalog validate PASS</span>
-      </div>
-      <div class="kv" style="margin-top:8px">
-        <dt>Repo</dt><dd><a class="a" href="${esc(labRepo)}" target="_blank" rel="noopener">${labHost}</a></dd>
-        <dt>Chart deps</dt><dd>${esc(qsName)} (local)</dd>
-        <dt>Order file</dt><dd><a class="a" href="https://github.com/jkershawrh/intel-ai-launchpad/blob/main/catalog-onboarding/${esc(labSlug)}.yaml" target="_blank" rel="noopener">catalog-onboarding/${esc(labSlug)}.yaml</a></dd>
-      </div>
-      <div class="row">
-        <a class="btn2 primary" href="https://github.com/jkershawrh/intel-ai-launchpad/blob/main/catalog-onboarding/${esc(labSlug)}.yaml" target="_blank" rel="noopener">Order — catalog file</a>
-        <a class="btn2" href="${esc(labRepo)}" target="_blank" rel="noopener">Open lab repo</a>
-      </div>
-      <h3>Live call</h3>
-      <pre><button class="copy" onclick="navigator.clipboard.writeText(this.nextSibling.textContent)">copy</button>curl -s https://${esc(labSlug)}-praxis-ai-gateway.apps.rhgaudi3s2.fm2aihpcsed.com/v1/transcribe \\
+      <h2>Lab: transcribing-lab ${badge(s3.status, s3.status==="green"?"GREEN":"RED")}</h2>
+      <div class="kv"><dt>Repo</dt><dd><a class="a" href="${data.labRepo}" target="_blank">${labRepo.replace("https://","")}</a></dd><dt>Order</dt><dd><a class="a" href="${orderLink}" target="_blank">${esc(orderLink)}</a> (Launchpad)</dd><dt>Live</dt><dd><code>${esc(liveRoute)}</code></dd></div>
+      <div class="row"><a class="btn2 primary" href="${orderLink}" target="_blank">Order — Launchpad</a><a class="btn2" href="${data.labRepo}" target="_blank">Open lab repo</a></div>
+      <h3>Live call (transcribing-lab)</h3>
+      <pre><button class="copy" onclick="navigator.clipboard.writeText(this.nextSibling.textContent)">copy</button>curl -k -i ${liveRoute} \\
   -H "Content-Type: application/json" \\
-  -H "X-Transcribe-Mode: cpu" \\
-  -d '{"audio":"base64wav","extract":true}' -i
-
-# expect:
-# X-Transcribe: ok
-# X-Extract: customer-intent
-# X-Transcribe-Latency: 120ms
-# X-Lab-Seats: 1</pre>
-    </div>
-  `;
+  -H "X-Lab-Caller: alice" \\
+  -d '{"model":"lab-model","messages":[{"role":"user","content":"hello"}]}'
+# expect 200 + X-Transcribe, X-Extract, X-Classification</pre>
+      <h3>Order via API</h3>
+      <pre><button class="copy" onclick="navigator.clipboard.writeText(this.nextSibling.textContent)">copy</button>${esc(data.orderCurlApi||"")}</pre>
+    </div>`;
   cardsEl.style.display="grid";
-  cardsEl.scrollIntoView({behavior:"smooth",block:"start"});
   btn.disabled=false; btn.textContent="Run Pipeline (live)";
 }
 $("#run").addEventListener("click", run);
