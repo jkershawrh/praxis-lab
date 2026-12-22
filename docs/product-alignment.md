@@ -10,13 +10,7 @@ Labs use **Red Hat approved products when the learning objective requires that p
 
 ## Conditional (when the lab's objective needs it)
 
-* **TrustyAI** — enable (`trustyai.enabled: true`) only where the lab teaches explainability/bias/fairness/governance. Our mapping:
-  * `governed-inference-lab` (Gate + evidence) — **eligible** (gate's `X-Gate-Verdict` can be backed by TrustyAI explanations)
-  * `finops-lab` (value-evidence scoring) — **eligible** when the story needs model monitoring
-  * `trusted-agency-lab` (passports/authority) — **not needed** (identity, not model explainability)
-  * Default is `false` — labs opt in when the scenario demands it.
-
-* **MLflow** — tracking/model lifecycle lab only, not every pipeline.
+* **MLflow** — tracking/model lifecycle lab only, not every pipeline. TrustyAI not currently used — no lab teaches explainability as primary objective.
 
 * **Raw OSS (vLLM, LiteLLM, MLflow standalone)** — not a product dependency; okay as *workload app* inside a lab, not as platform. Praxis is the product path for routing/governance.
 
