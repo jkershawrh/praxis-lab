@@ -41,17 +41,19 @@ Every phase is gated, not just shipped. The lab is durable because the grade is 
 - [ ] Catalog intake `catalog-onboarding/governed-inference-lab.yaml` → `render` → PR → 1→5→25 seat ladder
 - **Gate (per lab):** TDD: `make test-all` GREEN + `helm test` proves `X-Router-Label`→`X-Meter-Cost`→`X-Gate-Verdict` + `/spend/{caller}` + `/gate/audit`; EDD: `docs/evidence/<date>-live-chain.md`; CDD: `helm lint` + `chart/Chart.yaml` `appVersion` digest; BDD: `features/governed-inference.feature` scenarios; CBT: rubric — learner exports ledger + audit (terminal or console); RAG: all 5 matrix rows GREEN before `content-present`→`pilot`
 
-## Phase 2 — Factory Automation: Prompt → QS (parallel-ready)
+## Phase 2 — Factory Automation: Prompt → QS
 
-- [ ] `factory init <slug> --from-prompt "<workload>"` — scaffolds QS repo (14-section README ≤64 H1/≤160 short desc, `chart/`, `docs/ARCHITECTURE.md`→`architecture.svg`, `LICENSE`/`ATTRIBUTION`, `validation_matrix.yaml` 5 RED)
-- [ ] Prompt parser → `inference_endpoint`/`pricing_config`/`retrieval_endpoint` contracts templated
+- [x] `factory init <slug> --from-prompt "<workload>"` — scaffolds QS repo (14-section README ≤64 H1/≤160 short desc, `chart/`, `docs/ARCHITECTURE.md`→`architecture.svg`, `LICENSE`/`ATTRIBUTION`, `validation_matrix.yaml` 5 RED) — `60eab0e`
+- [x] Prompt parser → `inference_endpoint`/`pricing_config`/`retrieval_endpoint` contracts templated + keyword→H1 map (no LLM, hook ready)
+- [x] **Reuse-first dedup** — ≥2 keyword or ≥3 H1 word overlap across local `*-quickstart` + catalog + `gh repo list` → refuse with `port-to-lab.sh` suggestion unless `--force` — `bbc8d66`
 - [ ] `factory grade --receipt-dir` → RAG gate before push to `jkershawrh/<qs>-quickstart`
 - **Gate:** TDD: generated `tests/unit/` + `tests/publication/test_readme.py` pass (`does not` + `| env var |`); EDD: evidence bundle required; RAG: receipt JSON GREEN
 
-## Phase 3 — Port Automation: QS → Lab → Launchpad (parallel-ready)
+## Phase 3 — Port Automation: QS → Lab → Launchpad
 
-- [ ] `port-to-lab.sh <lab> <qs1> <qs2> ...` — composes N QS into `jkershawrh/<lab>-lab` (variable-N, reuse; `Chart.yaml` dependencies on `jkershawrh/<qs>` charts, `src/{router,meter,gate}`, `frontend/`, dual-path docs, Intel + Red Hat product story)
-- [ ] `catalog scaffold <lab>` — generates `catalog-onboarding/<lab>.yaml` (single showroom+workload, `workshop_cluster_ref: flightpath`, `required_models: [cross-lab-gaudi-fleet]` templated, pinned `revision` SHAs)
+- [x] `port-to-lab.sh <lab> <qs1> <qs2> ...` — composes N QS into `jkershawrh/<lab>-lab` (variable-N, reuse; `Chart.yaml` dependencies on `jkershawrh/<qs>` charts, `src/{router,meter,gate}`, `frontend/`, dual-path docs, Intel + Red Hat product story) — `0c06f70`
+- [x] `catalog-scaffold.sh <lab>` — generates `catalog-onboarding/<lab>.yaml` (single showroom+workload, `workshop_cluster_ref: flightpath`, `required_models` templated, pinned `revision` SHAs) — `0c06f70`
+- [ ] Lab dedup — composition signature (sorted QS slugs) → same N + same QS → refuse unless `--force` (reuse is expected, duplicate lab is not)
 - [ ] `validate --fetch --report` per intake + `inventory_yaml_sources.py` + `gitleaks`
 - **Gate:** CDD: `helm lint` + `helm template` per lab; BDD: lab `features/*.feature` (route→price→prove); CBT: `learning_tracks` rubrics; RAG: `validate` GREEN + `readiness` before PR merge
 
