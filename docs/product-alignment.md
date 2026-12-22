@@ -4,8 +4,8 @@ Labs use **Red Hat approved products when the learning objective requires that p
 
 ## Always (platform)
 
-* **Red Hat OpenShift** 4.16+ — execution platform (`workshop_cluster_ref: flightpath`)
-* **Red Hat OpenShift AI** 2.22+ (KServe `LLMInferenceService`) — when the lab serves a model (our 3 live labs do: `inference_endpoint` is an OpenShift AI Route or Praxis Route backed by OpenShift AI)
+* **Red Hat OpenShift** 4.17+ — execution platform (`workshop_cluster_ref: flightpath`)
+* **Red Hat OpenShift AI** 2.23+ (KServe `LLMInferenceService`) — when the lab serves a model (our 3 live labs do: `inference_endpoint` is an OpenShift AI Route or Praxis Route backed by OpenShift AI)
 * **RHEL UBI** `registry.access.redhat.com/ubi9/python-312:9.6` — all container builds (we do)
 
 ## Conditional (when the lab's objective needs it)

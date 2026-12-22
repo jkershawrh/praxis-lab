@@ -1,0 +1,18 @@
+apiVersion: v2
+name: drift-lab
+description: Drift Lab — Compose drift-canary semantic-routing into a governed drift pipeline on OpenShift.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+maintainers:
+  - name: praxis-lab factory
+    url: https://github.com/jkershawrh/praxis-lab
+keywords: [drift, openshift-ai, quickstart]
+dependencies:
+  - name: drift-canary
+    version: 0.1.0
+    repository: file://../drift-canary-quickstart/chart
+  - name: semantic-routing
+    version: 0.1.0
+    repository: file://../semantic-routing-quickstart/chart
+

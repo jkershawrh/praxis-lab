@@ -1,0 +1,34 @@
+replicaCount: 1
+# Templated endpoints — no hard-coded hosts
+inference_endpoint: ""
+retrieval_endpoint: ""
+inference_api_key:
+  secretName: ""
+  key: api-key
+drift-canary:
+  enabled: true
+  repository: drift-lab-drift-canary
+  tag: latest
+  pullPolicy: IfNotPresent
+semantic-routing:
+  enabled: true
+  repository: drift-lab-semantic-routing
+  tag: latest
+  pullPolicy: IfNotPresent
+frontend:
+  enabled: true
+  repository: drift-lab-frontend
+  tag: latest
+  pullPolicy: IfNotPresent
+  model: lab-model
+service:
+  port: 8080
+resources:
+  requests: { cpu: 100m, memory: 128Mi }
+  limits: { cpu: 1000m, memory: 256Mi }
+route:
+  enabled: true
+  tls: { termination: edge }
+routeFrontend:
+  enabled: true
+  tls: { termination: edge }

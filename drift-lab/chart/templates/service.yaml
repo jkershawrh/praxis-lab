@@ -1,0 +1,18 @@
+{{- range $stage := list  "drift-canary" "semantic-routing" "frontend" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "drift-lab.fullname" $ }}-{{ $stage }}
+  labels:
+    {{- include "drift-lab.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $stage }}
+spec:
+  selector:
+    app.kubernetes.io/name: {{ include "drift-lab.fullname" $ }}
+    app.kubernetes.io/component: {{ $stage }}
+  ports:
+    - name: http
+      port: {{ $.Values.service.port }}
+      targetPort: http
+{{- end }}

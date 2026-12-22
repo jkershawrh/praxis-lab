@@ -363,6 +363,60 @@ GET https://drift-lab-frontend-launchpad-flightpath-candidate.apps.flightpath.fm
     </div>
   </section>
 
+  <!-- CONSOLE SCREENSHOTS -->
+  <section id="console" class="card">
+    <h2><span class="step-num red">6</span> OpenShift Console — Topology / Routes / Secrets <span class="badge amber">screenshots pending — see docs/images/README.md</span></h2>
+    <p style="margin:6px 0 8px;color:var(--muted);font-size:13px">
+      Live on <code>launchpad-flightpath-candidate</code> — <a href="https://console-openshift-console.apps.flightpath.fm2aihpcsed.com" target="_blank" rel="noopener">console-openshift-console.apps.flightpath.fm2aihpcsed.com</a>
+      · governed-inference-lab 5 pods Running (router/meter/gate/frontend via Praxis Intel Xeon + Intel accelerator, 2 Routes edge TLS) · finops-lab 3 pods Running · images via <code>image-registry.openshift-image-registry.svc:5000/launchpad-flightpath-candidate/</code>.
+      Images below are placeholders until manual capture — see <code>docs/images/README.md</code> and <code>docs/images/console-topology.md</code> for exact Console navigation and <code>oc</code> alternative.
+    </p>
+    <div class="two">
+      <div>
+        <h3>governed-inference-lab — Topology <span class="badge">5 pods</span></h3>
+        <img class="thumb" alt="Console Topology — governed-inference-lab (5 pods)" src="../images/console-topology-governed-inference-lab.png" onerror="this.style.display='none';this.nextElementSibling.style.display='block'">
+        <div class="note" style="display:none">Placeholder — capture Developer → Topology filtered to <code>governed-inference-lab</code> in <code>launchpad-flightpath-candidate</code> (5 pods Running). Save as <code>docs/images/console-topology-governed-inference-lab.png</code>. Generic alias: <code>console-topology.png</code>.</div>
+        <div class="note" style="margin-top:8px">Fallback <code>oc</code>: <code>oc get pods -n launchpad-flightpath-candidate -l app.kubernetes.io/name=governed-inference-lab</code></div>
+      </div>
+      <div>
+        <h3>finops-lab — Topology <span class="badge">3 pods</span></h3>
+        <img class="thumb" alt="Console Topology — finops-lab (3 pods)" src="../images/console-topology-finops-lab.png" onerror="this.style.display='none';this.nextElementSibling.style.display='block'">
+        <div class="note" style="display:none">Placeholder — Developer → Topology filtered to <code>finops-lab</code> (3 pods Running). Save as <code>docs/images/console-topology-finops-lab.png</code>.</div>
+        <div class="note" style="margin-top:8px">Fallback <code>oc</code>: <code>oc get pods -n launchpad-flightpath-candidate -l app.kubernetes.io/name=finops-lab</code></div>
+      </div>
+    </div>
+    <div class="two" style="margin-top:14px">
+      <div>
+        <h3>Routes — governed-inference-lab <span class="badge">2 Routes Edge TLS</span></h3>
+        <img class="thumb" alt="Console Routes — governed-inference-lab" src="../images/console-routes-governed-inference-lab.png" onerror="this.style.display='none';this.nextElementSibling.style.display='block'">
+        <div class="note" style="display:none">Placeholder — Administrator → Networking → Routes filtered to <code>governed-inference-lab</code> (Host <code>*.apps.flightpath.fm2aihpcsed.com</code>, TLS Edge). Save as <code>docs/images/console-routes-governed-inference-lab.png</code>. Generic alias: <code>console-routes.png</code>.</div>
+        <div class="note" style="margin-top:8px">Fallback <code>oc</code>: <code>oc get routes -n launchpad-flightpath-candidate</code></div>
+      </div>
+      <div>
+        <h3>Routes — finops-lab</h3>
+        <img class="thumb" alt="Console Routes — finops-lab" src="../images/console-routes-finops-lab.png" onerror="this.style.display='none';this.nextElementSibling.style.display='block'">
+        <div class="note" style="display:none">Placeholder — Networking → Routes filtered to <code>finops-lab</code>. Save as <code>docs/images/console-routes-finops-lab.png</code>.</div>
+        <div class="note" style="margin-top:8px">Fallback <code>oc</code>: <code>oc get routes -n launchpad-flightpath-candidate | grep finops</code></div>
+      </div>
+    </div>
+    <div class="two" style="margin-top:14px">
+      <div>
+        <h3>Secrets — governed-inference-lab</h3>
+        <img class="thumb" alt="Console Secrets — governed-inference-lab" src="../images/console-secrets-governed-inference-lab.png" onerror="this.style.display='none';this.nextElementSibling.style.display='block'">
+        <div class="note" style="display:none">Placeholder — Workloads → Secrets filtered to <code>governed-inference-lab</code> (list only, no values). Save as <code>docs/images/console-secrets-governed-inference-lab.png</code>. Generic alias: <code>console-secrets.png</code>.</div>
+        <div class="note" style="margin-top:8px">Fallback <code>oc</code>: <code>oc get secrets -n launchpad-flightpath-candidate</code></div>
+      </div>
+      <div>
+        <h3>Secrets — finops-lab</h3>
+        <img class="thumb" alt="Console Secrets — finops-lab" src="../images/console-secrets-finops-lab.png" onerror="this.style.display='none';this.nextElementSibling.style.display='block'">
+        <div class="note" style="display:none">Placeholder — Workloads → Secrets filtered to <code>finops-lab</code>. Save as <code>docs/images/console-secrets-finops-lab.png</code>.</div>
+        <div class="note" style="margin-top:8px">Verified via <code>oc get secrets -n launchpad-flightpath-candidate -o custom-columns=NAME:.metadata.name,TYPE:.type</code> — never dump secret values.</div>
+      </div>
+    </div>
+    <hr class="sep">
+    <div class="note"><b>Pending:</b> 6 PNGs listed above. Until captured, this card shows fallback notes and <code>oc</code> commands from <code>docs/images/README.md</code>. After capture, thumbnails render and the amber badge can be switched to <span class="badge green">live</span>. Generic paths <code>console-topology.png</code> / <code>console-routes.png</code> / <code>console-secrets.png</code> remain as roadmap aliases.</div>
+  </section>
+
   <!-- FOOTER LINKS -->
   <section id="repos" class="card">
     <h2>Repos &amp; Scale</h2>

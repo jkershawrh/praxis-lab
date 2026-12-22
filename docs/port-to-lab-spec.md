@@ -34,7 +34,7 @@ env_anonymity: true  # ${inference_endpoint}, never *.apps.*.fm2aihpcsed.com
 learning_tracks:  # one per QS stage, each with validation_refs → evidence bundle
 ```
 
-Pinned `revision` SHAs resolved via `gh api repos/jkershawrh/<lab>-lab/commits/main`. Single intake (not N) — catalog platform stays single-source until composed-lab schema lands.
+Pinned `revision` SHAs via `gh api repos/jkershawrh/<lab>-lab/commits/main`. Single intake (not N) — catalog stays single-source until composed-lab schema lands.
 
 ## 3. CLI spec
 
@@ -58,8 +58,8 @@ gitleaks detect --no-git -v
 # plus per-QS: H1 ≤64, short desc ≤160, architecture.svg exists
 ```
 
-RAG `validate --report` must be GREEN + `readiness` before PR merge; `workflow_cluster_ref: flightpath`, `required_models` templated.
+RAG `validate --report` GREEN + `readiness` before PR merge; `workshop_cluster_ref: flightpath`, `required_models` templated.
 
 ## 5. Parallelism
 
-Phases 2 + 3 run in parallel — both depend only on the QS contract, not on each other. Live `helm install` capture (Phase 1) remains serial on kubeconfig.
+Phases 2 + 3 run in parallel — both depend only on the QS contract, not on each other. Live `helm install` capture (Phase 1) remains serial on kubeconfig refresh.

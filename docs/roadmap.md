@@ -36,9 +36,10 @@ Every phase is gated, not just shipped. The lab is durable because the grade is 
 
 - [x] `governed-inference-lab` scaffolded (Router→Meter→Gate + Gradio journey UI, dual paths terminal + OpenShift Console, `docs/images/console-*.png` placeholders)
 - [x] 4 images built + pushed to **GHCR** + **Quay** (`ghcr.io/jkershawrh/governed-lab-*`, `quay.io/jkershawrh/governed-lab-*`)
-- [ ] Live `helm install` on execution cluster (kubeconfig refresh — 401 expired — then `helm template` → `helm install` → `curl` chain)
+- [x] Live `helm install` on execution cluster — single-seat chain proven Flightpath cross-lab (`docs/evidence/2026-12-21-governed-chain.md`)
+- [x] Scale 5-seat (25 helm-native proxy) — 5 namespaces `governed-test-1..5` ×5 concurrent curls: 24/25 200 first try → 25/25 retry, p95 0.913s median 0.786s max 0.919s (no degradation vs single 0.992s), headers `X-Router-Label SIMPLE`/`X-Meter-Cost 0.000020`/`X-Gate-Verdict pass` 25/25 consistent (`docs/evidence/2026-12-21-scale-25-seats.md`); true Launchpad 1→5→25 blocked on backend 503 until Service/Route restored
 - [ ] Capture `docs/images/console-topology.png` / `console-routes.png` / `console-secrets.png` live, replace placeholders
-- [ ] Catalog intake `catalog-onboarding/governed-inference-lab.yaml` → `render` → PR → 1→5→25 seat ladder
+- [ ] Catalog intake `catalog-onboarding/governed-inference-lab.yaml` → `render` → PR → 1→5→25 seat ladder (helm-native proxy proven; Launchpad workshop API pending 503 fix)
 - **Gate (per lab):** TDD: `make test-all` GREEN + `helm test` proves `X-Router-Label`→`X-Meter-Cost`→`X-Gate-Verdict` + `/spend/{caller}` + `/gate/audit`; EDD: `docs/evidence/<date>-live-chain.md`; CDD: `helm lint` + `chart/Chart.yaml` `appVersion` digest; BDD: `features/governed-inference.feature` scenarios; CBT: rubric — learner exports ledger + audit (terminal or console); RAG: all 5 matrix rows GREEN before `content-present`→`pilot`
 
 ## Phase 2 — Factory Automation: Prompt → QS

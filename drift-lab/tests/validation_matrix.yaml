@@ -1,0 +1,6 @@
+stages:
+  contracts: { status: RED }
+  infra: { status: RED }
+  unit: { status: RED }
+  integration: { status: RED }
+  publication: { status: RED }

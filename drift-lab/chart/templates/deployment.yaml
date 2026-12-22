@@ -1,0 +1,43 @@
+{{- range $stage := list  "drift-canary" "semantic-routing" "frontend" }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "drift-lab.fullname" $ }}-{{ $stage }}
+  labels:
+    {{- include "drift-lab.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $stage }}
+spec:
+  replicas: {{ $.Values.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "drift-lab.fullname" $ }}
+      app.kubernetes.io/component: {{ $stage }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ include "drift-lab.fullname" $ }}
+        app.kubernetes.io/component: {{ $stage }}
+    spec:
+      containers:
+        - name: {{ $stage }}
+          image: "{{ index $.Values $stage "repository" }}:{{ index $.Values $stage "tag" }}"
+          imagePullPolicy: {{ index $.Values $stage "pullPolicy" }}
+          ports:
+            - name: http
+              containerPort: {{ if eq $stage "frontend" }}7860{{ else }}8080{{ end }}
+          env:
+            - name: INFERENCE_ENDPOINT
+              value: {{ $.Values.inference_endpoint | quote }}
+            - name: RETRIEVAL_ENDPOINT
+              value: {{ $.Values.retrieval_endpoint | quote }}
+          {{- if eq $stage "frontend" }}
+            - name: LAB_MODEL
+              value: {{ $.Values.frontend.model | default "lab-model" | quote }}
+          {{- end }}
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+          resources: {{- toYaml $.Values.resources | nindent 12 }}
+{{- end }}
