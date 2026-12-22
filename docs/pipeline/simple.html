@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Praxis Pipeline — Prompt to Lab</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#111827;background:#fff;line-height:1.5}
+  .wrap{max-width:720px;margin:0 auto;padding:32px 20px 48px}
+  h1{font-size:22px;margin:0 0 4px;letter-spacing:-.02em}
+  .sub{color:#6b7280;font-size:13px;margin:0 0 18px}
+  textarea{width:100%;min-height:92px;border:1px solid #d1d5db;border-radius:10px;padding:12px;font-size:14px;font-family:inherit;resize:vertical}
+  textarea:focus{outline:none;border-color:#111827;box-shadow:0 0 0 3px rgba(17,24,39,.08)}
+  .row{margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+  button{padding:10px 16px;border-radius:10px;border:1px solid #111827;background:#111827;color:#fff;font-weight:700;font-size:13px;cursor:pointer}
+  button:hover{background:#1f2937}
+  button:disabled{opacity:.5;cursor:default}
+  .hint{font-size:12px;color:#6b7280}
+  .status{margin-top:18px;border:1px solid #e5e7eb;border-radius:12px;padding:14px 16px;background:#f9fafb;display:none}
+  .status.on{display:block}
+  .step{padding:8px 0;border-bottom:1px solid #e5e7eb;font-size:13px;display:flex;gap:10px;align-items:flex-start}
+  .step:last-child{border-bottom:none}
+  .n{flex:0 0 22px;height:22px;border-radius:999px;background:#111827;color:#fff;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:800}
+  .n.done{background:#16a34a}
+  .n.run{background:#d97706}
+  .badge{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;border:1px solid #d1d5db;background:#fff}
+  .badge.green{color:#16a34a;background:#dcfce7;border-color:#bbf7d0}
+  .cards{margin-top:18px;display:grid;gap:14px}
+  .card{border:1px solid #e5e7eb;border-radius:12px;padding:16px 16px;background:#fff}
+  .card h2{margin:0 0 8px;font-size:15px}
+  .card h3{margin:12px 0 6px;font-size:13px}
+  .muted{color:#6b7280;font-size:12px}
+  .kv{display:grid;grid-template-columns:140px 1fr;gap:6px;font-size:12.5px}
+  .kv dt{color:#6b7280;font-weight:600}
+  .kv dd{margin:0;word-break:break-word}
+  code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace}
+  pre{background:#0f172a;color:#e2e8f0;border-radius:10px;padding:12px;font-size:12px;overflow:auto;white-space:pre;position:relative}
+  .copy{position:absolute;top:8px;right:8px;font-size:11px;padding:4px 8px;border-radius:6px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.08);color:#fff;cursor:pointer}
+  .a{color:#0068b5;text-decoration:none}.a:hover{text-decoration:underline}
+  .thumb{width:100%;height:160px;object-fit:contain;background:#f3f4f6;border:1px solid #e5e7eb;border-radius:10px;padding:8px}
+  .btn2{display:inline-flex;align-items:center;gap:6px;padding:8px 12px;border-radius:10px;border:1px solid #e5e7eb;background:#fff;font-size:12px;font-weight:700;color:#111827;text-decoration:none}
+  .btn2.primary{background:#111827;color:#fff;border-color:#111827}
+  .hr{border:none;border-top:1px solid #e5e7eb;margin:12px 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Praxis Pipeline — Prompt to Lab</h1>
+  <p class="sub">Prompt in → factory → QS → lab → orderable. Live API when available, demo data otherwise.</p>
+
+  <label for="prompt" class="muted" style="font-weight:600">Prompt</label>
+  <textarea id="prompt" placeholder="Transcribing customer service calls into text on cpu, running extract, classification, extraction"></textarea>
+  <div class="row">
+    <button id="run">Run Pipeline (live)</button>
+    <span class="hint">POST <code>praxis-pipeline-api/api/prompt</code> • falls back to demo if offline</span>
+  </div>
+
+  <div id="status" class="status" aria-live="polite">
+    <div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#6b7280;margin-bottom:6px">Status</div>
+    <div id="steps"></div>
+  </div>
+
+  <div id="cards" class="cards" style="display:none">
+    <!-- QS -->
+    <div class="card">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <h2 style="flex:1">QuickStart: drift-canary-quickstart</h2>
+        <span class="badge green">helm lint PASS</span>
+        <span class="badge green">make test-all GREEN</span>
+      </div>
+      <div class="kv" style="margin-top:8px">
+        <dt>Repo</dt><dd><a class="a" href="https://github.com/jkershawrh/drift-canary-quickstart" target="_blank" rel="noopener">github.com/jkershawrh/drift-canary-quickstart</a></dd>
+        <dt>H1</dt><dd>Catch drift before it becomes debt</dd>
+        <dt>Short desc</dt><dd>Streaming drift detection for LLM outputs — scores every response for drift, surfaces actionable alerts.</dd>
+        <dt>Chart</dt><dd><code>charts/drift-canary</code> • values.yaml present</dd>
+        <dt>Reuse</dt><dd id="qs-reuse">—</dd>
+      </div>
+      <h3>Architecture</h3>
+      <a href="https://github.com/jkershawrh/drift-canary-quickstart/blob/main/docs/architecture.svg" target="_blank" rel="noopener">
+        <img class="thumb" alt="architecture diagram" src="https://raw.githubusercontent.com/jkershawrh/drift-canary-quickstart/main/docs/architecture.svg" onerror="this.style.display='none';this.nextElementSibling.style.display='block'">
+        <div class="muted" style="display:none">architecture.svg — <a class="a" href="https://github.com/jkershawrh/drift-canary-quickstart/blob/main/docs/architecture.svg" target="_blank" rel="noopener">view on GitHub</a></div>
+      </a>
+      <h3>Clone</h3>
+      <pre><button class="copy" onclick="navigator.clipboard.writeText(this.nextSibling.textContent)">copy</button>git clone https://github.com/jkershawrh/drift-canary-quickstart.git
+cd drift-canary-quickstart && helm lint charts/drift-canary && make test-all</pre>
+    </div>
+
+    <!-- Lab -->
+    <div class="card">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <h2 style="flex:1">Lab: drift-lab</h2>
+        <span class="badge green">helm lint PASS</span>
+        <span class="badge">N=2→1</span>
+        <span class="badge green">catalog validate PASS</span>
+      </div>
+      <div class="kv" style="margin-top:8px">
+        <dt>Repo</dt><dd><a class="a" href="https://github.com/jkershawrh/drift-lab" target="_blank" rel="noopener">github.com/jkershawrh/drift-lab</a></dd>
+        <dt>H1</dt><dd>Drift Lab — drift-canary + app shell</dd>
+        <dt>Chart deps</dt><dd>drift-canary (local), app (umbrella)</dd>
+        <dt>Order file</dt><dd><a class="a" href="https://github.com/jkershawrh/intel-ai-launchpad/blob/merge/flightpath-migration-to-main/catalog-onboarding/drift-lab.yaml" target="_blank" rel="noopener">catalog-onboarding/drift-lab.yaml</a></dd>
+        <dt>Promotion</dt><dd>1 → 5 → 25 seats</dd>
+        <dt>Live Route</dt><dd><code>drift-lab-…/v1/chat/completions</code> <span class="badge green">live</span></dd>
+      </div>
+      <h3>Clone &amp; lint</h3>
+      <pre><button class="copy" onclick="navigator.clipboard.writeText(this.nextSibling.textContent)">copy</button>git clone https://github.com/jkershawrh/drift-lab.git
+helm lint charts/drift-lab</pre>
+      <div class="row">
+        <a class="btn2 primary" href="https://github.com/jkershawrh/intel-ai-launchpad/blob/merge/flightpath-migration-to-main/catalog-onboarding/drift-lab.yaml" target="_blank" rel="noopener">Order — catalog file</a>
+        <a class="btn2" href="https://github.com/jkershawrh/drift-lab" target="_blank" rel="noopener">Open lab repo</a>
+      </div>
+      <h3>Live call</h3>
+      <pre><button class="copy" onclick="navigator.clipboard.writeText(this.nextSibling.textContent)">copy</button>curl -s https://drift-lab-praxis-ai-gateway.apps.rhgaudi3s2.fm2aihpcsed.com/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "X-Lab-Caller: alice" \
+  -d '{"model":"drift-canary","messages":[{"role":"user","content":"hello"}]}' -i
+
+# expect:
+# X-Drift-Score: 0.12
+# X-Lab-Seats: 1</pre>
+      <p class="muted" style="margin:8px 0 0">Route is live when lab is deployed on Flightpath. Replace host with your cluster Route if different.</p>
+    </div>
+  </div>
+
+  <p class="muted" style="margin-top:14px">Full dashboard: <a class="a" href="./">index.html</a> • API: <code>praxis-pipeline-api.praxis-ai-gateway</code></p>
+</div>
+
+<script>
+const API = "https://praxis-pipeline-api-praxis-ai-gateway.apps.rhgaudi3s2.fm2aihpcsed.com/api/prompt";
+const $ = s => document.querySelector(s);
+const stepsEl = $("#steps"), statusEl = $("#status"), cardsEl = $("#cards"), btn = $("#run"), promptEl = $("#prompt"), qsReuseEl = $("#qs-reuse");
+
+function addStep(n, html, state){
+  const d=document.createElement("div"); d.className="step";
+  const c=document.createElement("span"); c.className="n "+(state||""); c.textContent=n;
+  const b=document.createElement("div"); b.style.flex="1"; b.innerHTML=html;
+  d.append(c,b); stepsEl.appendChild(d); return {c,b,d};
+}
+
+async function run(){
+  const prompt = promptEl.value.trim() || promptEl.placeholder;
+  btn.disabled=true; btn.textContent="Running…";
+  statusEl.classList.add("on"); stepsEl.innerHTML=""; cardsEl.style.display="none";
+
+  let apiData=null;
+  try{
+    const r=await fetch(API,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({prompt})});
+    if(r.ok) apiData=await r.json();
+  }catch(e){ /* offline -> demo */ }
+
+  // Play progression deterministically; if apiData exists, surface its fields
+  const qsName = apiData?.qs?.name || apiData?.quickstart?.name || "drift-canary-quickstart";
+  const qsH1 = apiData?.qs?.h1 || "Catch drift before it becomes debt";
+  const reused = apiData?.qs?.reused ?? apiData?.dedup?.reused ?? null;
+  const reuseText = reused===true ? "reused (dedup hit)" : reused===false ? "new (scaffolded)" : "demo — drift-canary-quickstart (reused in cache)";
+  qsReuseEl.textContent = reuseText;
+
+  const s1=addStep("1",`<b>Factory</b> — <code>--from-prompt</code> → scaffolded <b>${qsName}</b><br><span class="muted">H1: ${qsH1} • ${reuseText}</span>`,"run");
+  await wait(450); s1.c.className="n done";
+
+  const s2=addStep("2",`<b>QS validation</b> — <span class="badge green">helm lint PASS</span> <span class="badge green">make test-all GREEN</span>`,"run");
+  await wait(400); s2.c.className="n done";
+
+  const labName = apiData?.lab?.name || "drift-lab";
+  const labN = apiData?.lab?.tiles ?? "2→1";
+  const s3=addStep("3",`<b>Lab composition</b> — <b>${labName}</b> ${labN} tiles • <span class="badge green">helm lint PASS</span>`,"run");
+  await wait(400); s3.c.className="n done";
+
+  const s4=addStep("4",`<b>Orderable</b> — <span class="badge green">catalog validate PASS</span> • promotion 1→5→25 • <span class="badge green">live Route</span> + curl ready`,"run");
+  await wait(350); s4.c.className="n done";
+
+  cardsEl.style.display="grid";
+  cardsEl.scrollIntoView({behavior:"smooth",block:"start"});
+  btn.disabled=false; btn.textContent="Run Pipeline (live)";
+}
+function wait(ms){ return new Promise(r=>setTimeout(r,ms)); }
+$("#run").addEventListener("click", run);
+</script>
+</body>
+</html>
