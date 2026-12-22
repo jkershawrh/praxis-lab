@@ -115,7 +115,64 @@ def prompt_api():
         slug_base = _slug_from_prompt(prompt)
     slug = slug_base
     h1, shortDesc, matched, domain = _parse_prompt(prompt)
+    # Dedup GREEN-only: skip non-GREEN existing QS so RED scaffolds don't block retry
+    def _is_green_qs_api(p: Path) -> bool:
+        for mf in [p / "manifest.json", p / ".green", p / "docs" / "evidence" / "GREEN"]:
+            if mf.exists():
+                try:
+                    if mf.suffix == ".json":
+                        import json as _j
+                        j = _j.loads(mf.read_text(errors="ignore"))
+                        if str(j.get("result") or j.get("status") or "").lower() == "green":
+                            return True
+                        return False
+                    return True
+                except Exception:
+                    continue
+        ev = p / "docs" / "evidence"
+        if ev.is_dir():
+            for md in ev.glob("*.md"):
+                try:
+                    t = md.read_text(errors="ignore").lower()
+                    if md.name.lower() != "readme.md" and ("green" in t or "measured" in t):
+                        return True
+                except Exception:
+                    continue
+        vm = p / "tests" / "validation_matrix.yaml"
+        if vm.exists():
+            try:
+                if "green" in vm.read_text(errors="ignore").lower():
+                    return True
+            except Exception:
+                pass
+        # Also GREEN if helm lint passes + has header src
+        if (p / "chart").exists() and (p / "src").exists():
+            srcc = list((p/"src").glob("*.py"))
+            for f in srcc:
+                try:
+                    if "X-Transcribe" in f.read_text() and "X-Extract" in f.read_text():
+                        rc, _, _ = _run(["helm","lint",str(p/"chart")], timeout=10)
+                        if rc == 0:
+                            return True
+                except Exception:
+                    continue
+        return False
+
     dedup = _dedup_check(prompt, matched)
+    # If dedup hit but existing QS is not GREEN, clear it — allow retry
+    if dedup.get("exists"):
+        existing_slug = dedup.get("existing", "")
+        # check local dirs for that slug
+        for base in [QS_BASE, LABS_BASE, "/tmp", "/Users/jkershaw/Documents/praxis-lab"]:
+            cand = Path(base) / existing_slug
+            if cand.exists() and not _is_green_qs_api(cand):
+                dedup = {"exists": False}
+                break
+            # also check with -quickstart suffix
+            cand2 = Path(base) / f"{existing_slug}-quickstart"
+            if cand2.exists() and not _is_green_qs_api(cand2):
+                dedup = {"exists": False}
+                break
     # Earned-green: check real repo existence, not stub pass
     qs_repo_name = f"{slug}-quickstart"
     lab_slug = "transcribing-lab"
@@ -127,6 +184,11 @@ def prompt_api():
             if alt.exists():
                 qs_path = alt
                 break
+    # Delete-on-fail: if QS exists but is RED (make test-all fail), delete scaffold + GH repo
+    # so next retry won't find unfinished artifact as dedup. Only for non-GREEN QS.
+    # Guarded by env PIPELINE_DELETE_ON_FAIL (default on in-cluster) — set to "0" to disable.
+    delete_on_fail = os.environ.get("PIPELINE_DELETE_ON_FAIL", "1") != "0"
+    qs_existed_before = qs_path.exists()
     # Stage 2 earned: only GREEN if make test-all would pass (src implements X-Transcribe + X-Extract + X-Classification)
     # In in-cluster scaffold we have no real src, so RED until implemented
     # Check: if QS repo has src/transcribe or src/app with X- headers -> GREEN else RED
@@ -160,6 +222,24 @@ def prompt_api():
                 helm_lint_status = "pass" if rc==0 else "red"
     else:
         helm_lint_status = "red"
+
+    # Cleanup on fail: if qs existed and is still RED, delete it + GH repo
+    if delete_on_fail and qs_existed_before and qs_path.exists() and stage2_status == "red":
+        try:
+            # only delete if not GREEN — double-check
+            if not _is_green_qs_api(qs_path):
+                shutil.rmtree(qs_path, ignore_errors=True)
+                # delete GitHub repo if created (best-effort)
+                try:
+                    rc, out, _ = _run(["gh", "repo", "view", f"jkershawrh/{qs_repo_name}", "--json", "name"], timeout=10)
+                    if rc == 0:
+                        _run(["gh", "repo", "delete", f"jkershawrh/{qs_repo_name}", "--yes"], timeout=30)
+                except Exception:
+                    pass
+                stage2_reason += " — RED scaffold cleaned (deleted dir + GH repo) for retry"
+                helm_lint_status = "red"
+        except Exception:
+            pass
 
     # Stage 3 earned: lab exists + helm lint
     stage3_status = "red"

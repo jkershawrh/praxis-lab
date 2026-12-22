@@ -35,8 +35,25 @@ LAB_DIR_NAME="${LAB_SLUG}-lab"
 # output base: if LAB contains slash, use as path; else current dir
 LAB_DIR="./${LAB_DIR_NAME}"
 
+is_green_lab() {
+  local dir="$1"
+  # GREEN only if chart exists and helm lint passes
+  [[ -f "$dir/chart/Chart.yaml" ]] || return 1
+  if command -v helm >/dev/null 2>&1; then
+    helm lint "$dir/chart" >/dev/null 2>&1 || return 1
+  else
+    # without helm, treat evidence/manifest as signal
+    [[ -f "$dir/.green" || -f "$dir/docs/evidence/GREEN" ]] || return 1
+  fi
+  return 0
+}
+
 if [[ -d "$LAB_DIR" && "$DRY_RUN" != true ]]; then
-  if [[ "$FORCE" != true ]]; then
+  if [[ "$FORCE" == true ]]; then
+    echo "--force: removing existing $LAB_DIR" >&2
+  elif ! is_green_lab "$LAB_DIR"; then
+    echo "existing $LAB_DIR is not GREEN (helm lint fail / no GREEN marker) — removing and re-creating (no dedup refusal)" >&2
+  else
     # Dup check: same lab slug + same composition signature (sorted QS) → refuse unless --force
     if [[ -f "$LAB_DIR/chart/Chart.yaml" ]]; then
       existing_qs=$(grep "name:" "$LAB_DIR/chart/Chart.yaml" | awk '{print $2}' | sort | tr '\n' ' ' | xargs)
