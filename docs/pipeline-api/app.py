@@ -9,7 +9,12 @@ LABS_BASE = os.environ.get("LABS_BASE", "/Users/jkershaw/Documents/praxis-lab/pr
 QS_BASE = os.environ.get("QS_BASE", "/Users/jkershaw/Documents/praxis-lab")
 LAUNCHPAD_CLONE = os.environ.get("LAUNCHPAD_CLONE", "/Users/jkershaw/Documents/praxis-lab/praxis-lab")
 # In container, fall back to /tmp if bases not writable
-if not os.path.isdir(QS_BASE):
+def _writable(p):
+    try:
+        return os.path.isdir(p) and os.access(p, os.W_OK)
+    except Exception:
+        return False
+if not _writable(QS_BASE) or not _writable(LABS_BASE):
     QS_BASE = tempfile.gettempdir()
     LABS_BASE = tempfile.gettempdir()
     FACTORY = os.environ.get("FACTORY_PATH", "/tmp/factory")
