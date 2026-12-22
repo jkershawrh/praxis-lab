@@ -105,7 +105,8 @@ function stepRow(n, title, status, detail){
   const cls = nClass(status);
   const b = badge(status, badgeLabel(status));
   const hint = status==="running" ? ' <span class="badge live">● live</span>' : '';
-  return `<div class="step"><span class="n ${cls}">${n}</span><div style="flex:1"><b>${esc(title)}</b> ${b}${hint}<br><span class="muted">${esc(detail||"")}</span></div></div>`;
+  const detailHtml = status==="red" ? `<span style="color:#dc2626;font-weight:600">${esc(detail||"")}</span>` : `<span class="muted">${esc(detail||"")}</span>`;
+  return `<div class="step"><span class="n ${cls}">${n}</span><div style="flex:1"><b>${esc(title)}</b> ${b}${hint}<br>${detailHtml}</div></div>`;
 }
 function renderStatus(data){
   const stages = data.stages || {};
@@ -138,7 +139,7 @@ function renderStatus(data){
     cardsEl.innerHTML = `
     <div class="card">
       <h2>QuickStart: ${slug}-quickstart ${badge(s2.status, badgeLabel(s2.status))}</h2>
-      <div class="kv"><dt>Repo</dt><dd><a class="a" href="${data.qsRepo}" target="_blank">${qsRepo.replace("https://","")}</a></dd><dt>H1</dt><dd>${h1}</dd><dt>Desc</dt><dd>${shortDesc}</dd><dt>Next</dt><dd>${s2.status==="red"?"Implement <code>src/transcribe.py</code> with X-Transcribe + X-Extract + X-Classification then <code>make test-all</code>": s2.status==="running"?"Running make test-all…":"Ready"}</dd></div>
+      <div class="kv"><dt>Repo</dt><dd><a class="a" href="${data.qsRepo}" target="_blank">${qsRepo.replace("https://","")}</a></dd><dt>H1</dt><dd>${h1}</dd><dt>Desc</dt><dd>${shortDesc}</dd><dt>Next</dt><dd>${s2.status==="red"?`<span style="color:#dc2626;font-weight:600">${esc(s2.detail||"")}</span><br>Implement <code>src/transcribe.py</code> with X-Transcribe + X-Extract + X-Classification then <code>make test-all</code>`: s2.status==="running"?"Running make test-all…":"Ready"}</dd><dt>Stage2</dt><dd>${s2.status==="red"?`<span style="color:#dc2626">${esc(s2.detail||s2.log||"")}</span>`:esc(s2.detail||"")}</dd></div>
       <pre><button class="copy" onclick="navigator.clipboard.writeText(this.nextSibling.textContent)">copy</button>git clone ${data.qsRepo}.git
 cd ${slug}-quickstart && make test-all</pre>
     </div>

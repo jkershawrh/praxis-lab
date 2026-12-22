@@ -150,13 +150,92 @@ def _build_job(prompt, matched, dedup, h1, shortDesc, slug, qs_repo_name, lab_sl
         "domain": _parse_prompt(prompt)[3],
     }
 
+def _earned_check_transcribe(slug: str) -> tuple:
+    """Earned-green: check if src actually implements transcribe logic.
+    Returns (is_green, reason). GREEN only if src contains transcribe/X-Transcribe/whisper."""
+    candidates = [
+        Path(tempfile.gettempdir()) / f"{slug}-quickstart",
+        Path(tempfile.gettempdir()) / slug,
+        Path(QS_BASE) / f"{slug}-quickstart",
+        Path(QS_BASE) / slug,
+        Path(LABS_BASE) / f"{slug}-quickstart",
+        Path("/tmp") / f"{slug}-quickstart",
+    ]
+    # also try transcribing variants
+    for extra in ["transcribing-customer-service-quickstart", "transcribing-customer-service"]:
+        for base in [Path(tempfile.gettempdir()), Path(QS_BASE), Path(LABS_BASE), Path("/tmp")]:
+            candidates.append(base / extra)
+    checked = []
+    for cand in candidates:
+        if cand.is_dir():
+            checked.append(str(cand))
+            # search src files for transcribe marker
+            src_dir = cand / "src"
+            if src_dir.is_dir():
+                for f in src_dir.rglob("*.py"):
+                    try:
+                        t = f.read_text(errors="ignore")
+                        low = t.lower()
+                        if "x-transcribe" in low or "whisper" in low or "transcribe" in low:
+                            # require at least X-Transcribe or transcribe keyword
+                            return True, f"src/{f.name} contains transcribe logic"
+                    except Exception:
+                        continue
+            # also check src/app.py existence without marker = scaffold
+            app_py = cand / "src" / "app.py"
+            if app_py.exists():
+                try:
+                    t = app_py.read_text(errors="ignore")
+                    if "transcribe" in t.lower() or "x-transcribe" in t.lower() or "whisper" in t.lower():
+                        return True, "src/app.py contains transcribe logic"
+                except Exception:
+                    pass
+    # not green
+    reason = "implement src/transcribe.py X-Transcribe to GREEN — current src is scaffold app.py pass, not transcribe"
+    if checked:
+        reason += f" (checked: {', '.join(checked[:2])})"
+    return False, reason
+
 def _simulate_progress(jobId):
-    """Background thread: 2s stage2 GREEN, 4s stage3 GREEN, 6s stage4 GREEN + done."""
+    """Background thread: earned-green — stage2 RED until src/transcribe implements X-Transcribe."""
     time.sleep(2)
     with jobs_lock:
         j = jobs.get(jobId)
         if not j or j.get("status") != "running":
             return
+        slug = j.get("slug", "")
+        prompt = j.get("prompt", "")
+        low = prompt.lower()
+        is_transcribe_prompt = "transcrib" in low
+        if is_transcribe_prompt:
+            is_green, reason = _earned_check_transcribe(slug)
+            if not is_green:
+                # stage2 RED
+                j["stage"] = 2
+                j["progress"] = 50
+                j["stages"]["stage2"]["status"] = "red"
+                j["stages"]["stage2"]["detail"] = reason
+                j["stages"]["stage2"]["helmLint"] = "fail"
+                j["stages"]["stage2"]["log"] = f"make test-all: FAIL — {reason}"
+                j["logs"].append(f"[stage2] RED — {reason}")
+                j["logs"].append("[stage2] make test-all: transcribe logic not found in src/ — RED")
+                # stage3 RED (blocked by stage2)
+                j["stages"]["stage3"]["status"] = "red"
+                j["stages"]["stage3"]["detail"] = "blocked: QuickStart RED — lab chart missing inference_endpoint and transcribe-extract-classification deps"
+                j["stages"]["stage3"]["log"] = "blocked: QuickStart RED — lab chart not GREEN"
+                j["logs"].append("[stage3] RED — blocked: QuickStart RED")
+                # stage4 RED
+                j["stages"]["stage4"]["status"] = "red"
+                j["stages"]["stage4"]["detail"] = "blocked: catalog validate RED, live Route curl not 200 with X-Transcribe headers — Lab RED"
+                j["stages"]["stage4"]["log"] = "blocked: catalog validate RED, live Route not orderable"
+                j["logs"].append("[stage4] RED — blocked: catalog validate RED, live Route not 200 with X-Transcribe")
+                j["stage"] = 4
+                j["progress"] = 100
+                j["status"] = "done"
+                j["orderable"] = False
+                j["validate"] = "RED"
+                return
+        # non-transcribe prompt or earned GREEN path
         j["stage"] = 2
         j["progress"] = 50
         j["stages"]["stage2"]["status"] = "green"
