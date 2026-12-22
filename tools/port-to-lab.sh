@@ -35,8 +35,18 @@ LAB_DIR_NAME="${LAB_SLUG}-lab"
 # output base: if LAB contains slash, use as path; else current dir
 LAB_DIR="./${LAB_DIR_NAME}"
 
-if [[ -d "$LAB_DIR" && "$FORCE" != true && "$DRY_RUN" != true ]]; then
-  echo "error: $LAB_DIR exists (use --force to overwrite)" >&2; exit 1
+if [[ -d "$LAB_DIR" && "$DRY_RUN" != true ]]; then
+  if [[ "$FORCE" != true ]]; then
+    # Dup check: same lab slug + same composition signature (sorted QS) → refuse unless --force
+    if [[ -f "$LAB_DIR/chart/Chart.yaml" ]]; then
+      existing_qs=$(grep "name:" "$LAB_DIR/chart/Chart.yaml" | awk '{print $2}' | sort | tr '\n' ' ' | xargs)
+      new_qs=$(printf "%s\n" "${QS[@]}" | sed 's/-quickstart$//' | sort | tr '\n' ' ' | xargs)
+      if [[ "$existing_qs" == "$new_qs" ]]; then
+        echo "Lab dedup: $LAB_DIR exists with same composition [$existing_qs] — reuse it or use --force to overwrite" >&2; exit 1
+      fi
+    fi
+    echo "error: $LAB_DIR exists (use --force to overwrite)" >&2; exit 1
+  fi
 fi
 
 # Short desc <=160 chars
