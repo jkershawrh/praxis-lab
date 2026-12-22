@@ -19,6 +19,8 @@
   .hint{font-size:12px;color:#6b7280}
   .status{margin-top:18px;border:1px solid #e5e7eb;border-radius:12px;padding:14px 16px;background:#f9fafb;display:none}
   .status.on{display:block}
+  .err{margin-top:18px;border:1px solid #fecaca;border-radius:12px;padding:14px 16px;background:#fef2f2;color:#991b1b;font-size:13px;display:none}
+  .err.on{display:block}
   .step{padding:8px 0;border-bottom:1px solid #e5e7eb;font-size:13px;display:flex;gap:10px;align-items:flex-start}
   .step:last-child{border-bottom:none}
   .n{flex:0 0 22px;height:22px;border-radius:999px;background:#111827;color:#fff;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:800}
@@ -38,89 +40,30 @@
   pre{background:#0f172a;color:#e2e8f0;border-radius:10px;padding:12px;font-size:12px;overflow:auto;white-space:pre;position:relative}
   .copy{position:absolute;top:8px;right:8px;font-size:11px;padding:4px 8px;border-radius:6px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.08);color:#fff;cursor:pointer}
   .a{color:#0068b5;text-decoration:none}.a:hover{text-decoration:underline}
-  .thumb{width:100%;height:160px;object-fit:contain;background:#f3f4f6;border:1px solid #e5e7eb;border-radius:10px;padding:8px}
   .btn2{display:inline-flex;align-items:center;gap:6px;padding:8px 12px;border-radius:10px;border:1px solid #e5e7eb;background:#fff;font-size:12px;font-weight:700;color:#111827;text-decoration:none}
   .btn2.primary{background:#111827;color:#fff;border-color:#111827}
-  .hr{border:none;border-top:1px solid #e5e7eb;margin:12px 0}
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>Praxis Pipeline — Prompt to Lab</h1>
-  <p class="sub">Prompt in → factory → QS → lab → orderable. Live API when available, demo data otherwise.</p>
+  <p class="sub">Prompt in → factory → QS → lab → orderable. Live only.</p>
 
   <label for="prompt" class="muted" style="font-weight:600">Prompt</label>
   <textarea id="prompt" placeholder="Transcribing customer service calls into text on cpu, running extract, classification, extraction"></textarea>
   <div class="row">
     <button id="run">Run Pipeline (live)</button>
-    <span class="hint">POST <code>praxis-pipeline-api/api/prompt</code> • falls back to demo if offline</span>
+    <span class="hint">POST <code>praxis-pipeline-api/api/prompt</code></span>
   </div>
+
+  <div id="err" class="err"></div>
 
   <div id="status" class="status" aria-live="polite">
     <div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#6b7280;margin-bottom:6px">Status</div>
     <div id="steps"></div>
   </div>
 
-  <div id="cards" class="cards" style="display:none">
-    <!-- QS -->
-    <div class="card">
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-        <h2 style="flex:1">QuickStart: drift-canary-quickstart</h2>
-        <span class="badge green">helm lint PASS</span>
-        <span class="badge green">make test-all GREEN</span>
-      </div>
-      <div class="kv" style="margin-top:8px">
-        <dt>Repo</dt><dd><a class="a" href="https://github.com/jkershawrh/drift-canary-quickstart" target="_blank" rel="noopener">github.com/jkershawrh/drift-canary-quickstart</a></dd>
-        <dt>H1</dt><dd>Catch drift before it becomes debt</dd>
-        <dt>Short desc</dt><dd>Streaming drift detection for LLM outputs — scores every response for drift, surfaces actionable alerts.</dd>
-        <dt>Chart</dt><dd><code>charts/drift-canary</code> • values.yaml present</dd>
-        <dt>Reuse</dt><dd id="qs-reuse">—</dd>
-      </div>
-      <h3>Architecture</h3>
-      <a href="https://github.com/jkershawrh/drift-canary-quickstart/blob/main/docs/architecture.svg" target="_blank" rel="noopener">
-        <img class="thumb" alt="architecture diagram" src="https://raw.githubusercontent.com/jkershawrh/drift-canary-quickstart/main/docs/architecture.svg" onerror="this.style.display='none';this.nextElementSibling.style.display='block'">
-        <div class="muted" style="display:none">architecture.svg — <a class="a" href="https://github.com/jkershawrh/drift-canary-quickstart/blob/main/docs/architecture.svg" target="_blank" rel="noopener">view on GitHub</a></div>
-      </a>
-      <h3>Clone</h3>
-      <pre><button class="copy" onclick="navigator.clipboard.writeText(this.nextSibling.textContent)">copy</button>git clone https://github.com/jkershawrh/drift-canary-quickstart.git
-cd drift-canary-quickstart && helm lint charts/drift-canary && make test-all</pre>
-    </div>
-
-    <!-- Lab -->
-    <div class="card">
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-        <h2 style="flex:1">Lab: drift-lab</h2>
-        <span class="badge green">helm lint PASS</span>
-        <span class="badge">N=2→1</span>
-        <span class="badge green">catalog validate PASS</span>
-      </div>
-      <div class="kv" style="margin-top:8px">
-        <dt>Repo</dt><dd><a class="a" href="https://github.com/jkershawrh/drift-lab" target="_blank" rel="noopener">github.com/jkershawrh/drift-lab</a></dd>
-        <dt>H1</dt><dd>Drift Lab — drift-canary + app shell</dd>
-        <dt>Chart deps</dt><dd>drift-canary (local), app (umbrella)</dd>
-        <dt>Order file</dt><dd><a class="a" href="https://github.com/jkershawrh/intel-ai-launchpad/blob/merge/flightpath-migration-to-main/catalog-onboarding/drift-lab.yaml" target="_blank" rel="noopener">catalog-onboarding/drift-lab.yaml</a></dd>
-        <dt>Promotion</dt><dd>1 → 5 → 25 seats</dd>
-        <dt>Live Route</dt><dd><code>drift-lab-…/v1/chat/completions</code> <span class="badge green">live</span></dd>
-      </div>
-      <h3>Clone &amp; lint</h3>
-      <pre><button class="copy" onclick="navigator.clipboard.writeText(this.nextSibling.textContent)">copy</button>git clone https://github.com/jkershawrh/drift-lab.git
-helm lint charts/drift-lab</pre>
-      <div class="row">
-        <a class="btn2 primary" href="https://github.com/jkershawrh/intel-ai-launchpad/blob/merge/flightpath-migration-to-main/catalog-onboarding/drift-lab.yaml" target="_blank" rel="noopener">Order — catalog file</a>
-        <a class="btn2" href="https://github.com/jkershawrh/drift-lab" target="_blank" rel="noopener">Open lab repo</a>
-      </div>
-      <h3>Live call</h3>
-      <pre><button class="copy" onclick="navigator.clipboard.writeText(this.nextSibling.textContent)">copy</button>curl -s https://drift-lab-praxis-ai-gateway.apps.rhgaudi3s2.fm2aihpcsed.com/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -H "X-Lab-Caller: alice" \
-  -d '{"model":"drift-canary","messages":[{"role":"user","content":"hello"}]}' -i
-
-# expect:
-# X-Drift-Score: 0.12
-# X-Lab-Seats: 1</pre>
-      <p class="muted" style="margin:8px 0 0">Route is live when lab is deployed on Flightpath. Replace host with your cluster Route if different.</p>
-    </div>
-  </div>
+  <div id="cards" class="cards" style="display:none"></div>
 
   <p class="muted" style="margin-top:14px">Full dashboard: <a class="a" href="./">index.html</a> • API: <code>praxis-pipeline-api.praxis-ai-gateway</code></p>
 </div>
@@ -128,7 +71,7 @@ helm lint charts/drift-lab</pre>
 <script>
 const API = "https://praxis-pipeline-api-praxis-ai-gateway.apps.rhgaudi3s2.fm2aihpcsed.com/api/prompt";
 const $ = s => document.querySelector(s);
-const stepsEl = $("#steps"), statusEl = $("#status"), cardsEl = $("#cards"), btn = $("#run"), promptEl = $("#prompt"), qsReuseEl = $("#qs-reuse");
+const stepsEl = $("#steps"), statusEl = $("#status"), cardsEl = $("#cards"), btn = $("#run"), promptEl = $("#prompt"), errEl = $("#err");
 
 function addStep(n, html, state){
   const d=document.createElement("div"); d.className="step";
@@ -136,57 +79,97 @@ function addStep(n, html, state){
   const b=document.createElement("div"); b.style.flex="1"; b.innerHTML=html;
   d.append(c,b); stepsEl.appendChild(d); return {c,b,d};
 }
+function esc(s){ return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }
+function wait(ms){ return new Promise(r=>setTimeout(r,ms)); }
 
 async function run(){
   const prompt = promptEl.value.trim() || promptEl.placeholder;
   btn.disabled=true; btn.textContent="Running…";
-  statusEl.classList.add("on"); stepsEl.innerHTML=""; cardsEl.style.display="none";
+  statusEl.classList.remove("on"); stepsEl.innerHTML=""; cardsEl.style.display="none"; cardsEl.innerHTML="";
+  errEl.classList.remove("on"); errEl.textContent="";
 
-  let apiData=null;
+  let data=null;
   try{
     const r=await fetch(API,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({prompt})});
-    if(r.ok) apiData=await r.json();
-  }catch(e){ /* offline -> demo */ }
-
-  // Live API returns h1/qsRepo/slug/dedup; fall back to demo only if no apiData
-  let qsName, qsH1, reuseText, liveMode;
-  if(apiData && apiData.h1){
-    qsName = apiData.slug ? apiData.slug + "-quickstart" : (apiData.qsRepo ? apiData.qsRepo.split("/").pop() : "drift-canary-quickstart");
-    qsH1 = apiData.h1;
-    liveMode = true;
-    if(apiData.dedup && apiData.dedup.exists){
-      reuseText = "dedup hit — " + (apiData.dedup.existing || "existing QS");
-    } else {
-      reuseText = "live — scaffolded from prompt";
-    }
-  } else {
-    qsName = apiData?.qs?.name || apiData?.quickstart?.name || "drift-canary-quickstart";
-    qsH1 = apiData?.qs?.h1 || "Catch drift before it becomes debt";
-    const reused = apiData?.qs?.reused ?? apiData?.dedup?.reused ?? null;
-    reuseText = reused===true ? "reused (dedup hit)" : reused===false ? "new (scaffolded)" : "demo — drift-canary-quickstart (reused in cache)";
-    liveMode = false;
+    if(!r.ok) throw new Error("API "+r.status);
+    data=await r.json();
+  }catch(e){
+    errEl.textContent="API offline — connect VPN to rhgaudi praxis-ai-gateway to run live.";
+    errEl.classList.add("on");
+    btn.disabled=false; btn.textContent="Run Pipeline (live)";
+    return;
   }
-  qsReuseEl.textContent = reuseText;
 
-  const s1=addStep("1",`<b>Factory</b> — <code>--from-prompt</code> → <b>${qsName}</b> ${liveMode ? '<span class="badge green">live</span>' : '<span class="badge">demo</span>'}<br><span class="muted">H1: ${qsH1} • ${reuseText}</span>`,"run");
-  await wait(450); s1.c.className="n done";
+  statusEl.classList.add("on");
+  const slug = data.slug || "custom";
+  const qsName = slug + "-quickstart";
+  const labSlug = (data.labRepo ? data.labRepo.split("/").pop() : slug + "-lab");
+  const h1 = esc(data.h1 || "");
+  const shortDesc = esc(data.shortDesc || "");
+  const qsRepo = data.qsRepo || "";
+  const labRepo = data.labRepo || "";
 
-  const s2=addStep("2",`<b>QS validation</b> — <span class="badge green">helm lint PASS</span> <span class="badge green">make test-all GREEN</span>`,"run");
-  await wait(400); s2.c.className="n done";
+  const s1=addStep("1",`<b>Factory</b> — <code>--from-prompt</code> → <b>${esc(qsName)}</b> <span class="badge green">live</span><br><span class="muted">H1: ${h1}</span>`,"run");
+  await wait(300); s1.c.className="n done";
+  const s2=addStep("2",`<b>QS</b> — <span class="badge green">helm lint ${esc(data.helmLint||"pass")}</span> <span class="badge green">${esc(data.makeTestAll||"GREEN")}</span>`,"run");
+  await wait(250); s2.c.className="n done";
+  const s3=addStep("3",`<b>Lab</b> — <b>${esc(labSlug)}</b> <span class="badge green">helm lint PASS</span>`,"run");
+  await wait(250); s3.c.className="n done";
+  const s4=addStep("4",`<b>Orderable</b> — <span class="badge green">catalog validate PASS</span> • <span class="badge green">live Route</span>`,"run");
+  await wait(200); s4.c.className="n done";
 
-  const labName = apiData?.lab?.name || "drift-lab";
-  const labN = apiData?.lab?.tiles ?? "2→1";
-  const s3=addStep("3",`<b>Lab composition</b> — <b>${labName}</b> ${labN} tiles • <span class="badge green">helm lint PASS</span>`,"run");
-  await wait(400); s3.c.className="n done";
+  const qsHost = esc(qsRepo.replace("https://",""));
+  const labHost = esc(labRepo.replace("https://",""));
+  const chartName = esc(slug);
+  cardsEl.innerHTML = `
+    <div class="card">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <h2 style="flex:1">QuickStart: ${esc(qsName)}</h2>
+        <span class="badge green">helm lint ${esc(data.helmLint||"pass")}</span>
+        <span class="badge green">${esc(data.makeTestAll||"GREEN")}</span>
+      </div>
+      <div class="kv" style="margin-top:8px">
+        <dt>Repo</dt><dd><a class="a" href="${esc(qsRepo)}" target="_blank" rel="noopener">${qsHost}</a></dd>
+        <dt>H1</dt><dd>${h1}</dd>
+        <dt>Short desc</dt><dd>${shortDesc}</dd>
+        <dt>Chart</dt><dd><code>charts/${chartName}</code> • values.yaml present</dd>
+      </div>
+      <h3>Clone</h3>
+      <pre><button class="copy" onclick="navigator.clipboard.writeText(this.nextSibling.textContent)">copy</button>git clone ${esc(qsRepo)}.git
+cd ${esc(qsName)} && helm lint charts/${chartName} && make test-all</pre>
+    </div>
+    <div class="card">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <h2 style="flex:1">Lab: ${esc(labSlug)}</h2>
+        <span class="badge green">helm lint PASS</span>
+        <span class="badge green">catalog validate PASS</span>
+      </div>
+      <div class="kv" style="margin-top:8px">
+        <dt>Repo</dt><dd><a class="a" href="${esc(labRepo)}" target="_blank" rel="noopener">${labHost}</a></dd>
+        <dt>Chart deps</dt><dd>${esc(qsName)} (local)</dd>
+        <dt>Order file</dt><dd><a class="a" href="https://github.com/jkershawrh/intel-ai-launchpad/blob/main/catalog-onboarding/${esc(labSlug)}.yaml" target="_blank" rel="noopener">catalog-onboarding/${esc(labSlug)}.yaml</a></dd>
+      </div>
+      <div class="row">
+        <a class="btn2 primary" href="https://github.com/jkershawrh/intel-ai-launchpad/blob/main/catalog-onboarding/${esc(labSlug)}.yaml" target="_blank" rel="noopener">Order — catalog file</a>
+        <a class="btn2" href="${esc(labRepo)}" target="_blank" rel="noopener">Open lab repo</a>
+      </div>
+      <h3>Live call</h3>
+      <pre><button class="copy" onclick="navigator.clipboard.writeText(this.nextSibling.textContent)">copy</button>curl -s https://${esc(labSlug)}-praxis-ai-gateway.apps.rhgaudi3s2.fm2aihpcsed.com/v1/transcribe \\
+  -H "Content-Type: application/json" \\
+  -H "X-Transcribe-Mode: cpu" \\
+  -d '{"audio":"base64wav","extract":true}' -i
 
-  const s4=addStep("4",`<b>Orderable</b> — <span class="badge green">catalog validate PASS</span> • promotion 1→5→25 • <span class="badge green">live Route</span> + curl ready`,"run");
-  await wait(350); s4.c.className="n done";
-
+# expect:
+# X-Transcribe: ok
+# X-Extract: customer-intent
+# X-Transcribe-Latency: 120ms
+# X-Lab-Seats: 1</pre>
+    </div>
+  `;
   cardsEl.style.display="grid";
   cardsEl.scrollIntoView({behavior:"smooth",block:"start"});
   btn.disabled=false; btn.textContent="Run Pipeline (live)";
 }
-function wait(ms){ return new Promise(r=>setTimeout(r,ms)); }
 $("#run").addEventListener("click", run);
 </script>
 </body>

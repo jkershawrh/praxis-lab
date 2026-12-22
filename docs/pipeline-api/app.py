@@ -7,6 +7,7 @@ FACTORY = "/Users/jkershaw/Documents/praxis-lab/quickstart-factory"
 
 # Factory keyword map (mirrors quickstart-factory/scripts/init_repo.py KEYWORD_MAP)
 KEYWORD_MAP = [
+    (["transcrib", "extract", "classif", "stt", "whisper"], "Transcription", "Transcribe calls on CPU: speech-to-text proxy"),
     (["meter", "cost", "price", "budget", "ledger", "spend", "finops", "billing", "token"], "FinOps", "Cut inference costs: metered proxy with budgets"),
     (["route", "routing", "router", "dispatch", "traffic", "tier"], "Routing", "Route AI traffic intelligently: semantic router"),
     (["evidence", "gate", "verify", "compliance", "audit", "attest", "proof"], "Evidence", "Prove every decision: evidence-gated proxy"),
@@ -22,9 +23,7 @@ def _words(s: str) -> set:
     return set(re.findall(r"[a-z0-9]+", s.lower())) - STOPWORDS
 
 def _slug_from_prompt(prompt: str) -> str:
-    # Take first 2-3 meaningful keywords, slugify, max 30 chars + "-quickstart" suffix handled by caller
     words = [w for w in re.findall(r"[a-z0-9]+", prompt.lower()) if w not in STOPWORDS]
-    # prefer domain-relevant keywords, then first words
     slug_words = words[:3] if len(words) >= 2 else words[:2]
     if not slug_words:
         slug_words = ["custom"]
@@ -60,13 +59,11 @@ def _parse_prompt(prompt: str):
 def _dedup_check(prompt: str, matched_keywords: list):
     """Check dedup: keyword overlap >=2 or H1 word overlap >=3 with existing QS"""
     p = prompt.lower()
-    # quick static fallback for known duplicates
     if "drift" in p and "canary" in p:
         return {"exists": True, "suggest": "tools/port-to-lab.sh drift-lab drift-canary-quickstart <new-lab>", "url": "https://github.com/jkershawrh/drift-canary-quickstart", "existing": "drift-canary-quickstart"}
     if "govern" in p and len(p.split()) < 10:
         return {"exists": True, "suggest": "tools/port-to-lab.sh governed-lab governed-inference-quickstart <new-lab>", "url": "https://github.com/jkershawrh/governed-inference-quickstart", "existing": "governed-inference-quickstart"}
 
-    # local QS dirs if present (dev), plus gh list on cluster if available
     prompt_words = _words(prompt)
     candidates = []
     for pattern in ["/Users/jkershaw/Documents/praxis-lab/*-quickstart", "/tmp/*-quickstart"]:
@@ -85,7 +82,6 @@ def _dedup_check(prompt: str, matched_keywords: list):
                         pass
                 candidates.append((pp_path.name, h1 or pp_path.name))
 
-    # also check if /tmp already has a scaffold with similar name
     for slug, h1 in candidates:
         h1_lower = h1.lower()
         slug_lower = slug.lower()
@@ -97,10 +93,9 @@ def _dedup_check(prompt: str, matched_keywords: list):
     return {"exists": False}
 
 def _try_factory_scaffold(slug: str, prompt: str):
-    """Try factory init_repo.py if present; return (h1_override, short_desc_override, scaffold_log) or (None, None, log)"""
+    """Try factory init_repo.py if present; return (h1_override, short_desc_override, scaffold_log, helm_lint) or (None, None, log, pass)"""
     if os.path.isdir(FACTORY) and os.path.exists(os.path.join(FACTORY, "scripts/init_repo.py")):
         out_dir = f"/tmp/{slug}-quickstart"
-        # clean previous if exists (factory refuses to overwrite)
         if os.path.exists(out_dir):
             try:
                 shutil.rmtree(out_dir)
@@ -111,24 +106,20 @@ def _try_factory_scaffold(slug: str, prompt: str):
             r = subprocess.run(cmd, cwd=FACTORY, capture_output=True, text=True, timeout=30)
             log = (r.stdout + r.stderr)[-3000:]
             tail = "\n".join(log.strip().splitlines()[-8:])
-            # if scaffold succeeded, read README H1
             readme = Path(out_dir) / "README.md"
             if readme.exists():
                 for line in readme.read_text(encoding="utf-8", errors="ignore").splitlines():
                     if line.startswith("# "):
                         h1 = line[2:].strip()[:64]
-                        # short desc is line 3 (blank line after H1, then desc)
                         lines = readme.read_text(encoding="utf-8", errors="ignore").splitlines()
                         short_desc = ""
                         for i, l in enumerate(lines):
                             if l.startswith("# "):
-                                # next non-empty line
                                 for j in range(i+1, len(lines)):
                                     if lines[j].strip():
                                         short_desc = lines[j].strip()[:160]
                                         break
                                 break
-                        # helm lint check
                         helm_lint = "pass"
                         try:
                             hr = subprocess.run(["helm", "lint", str(Path(out_dir) / "chart")], capture_output=True, text=True, timeout=10)
@@ -139,21 +130,10 @@ def _try_factory_scaffold(slug: str, prompt: str):
                         except Exception:
                             pass
                         return h1, short_desc, tail, helm_lint
-                # fallback if no H1 found
             return None, None, tail, "pass"
         except Exception as e:
             return None, None, str(e)[:500], "pass"
     return None, None, "", "pass"
-
-def _try_create_github_repo(slug: str, short_desc: str):
-    qs_repo = f"https://github.com/jkershawrh/{slug}-quickstart"
-    # try gh repo create if available
-    try:
-        r = subprocess.run(["gh", "repo", "create", f"jkershawrh/{slug}-quickstart", "--public", "--description", short_desc[:100]], capture_output=True, text=True, timeout=10)
-        # don't fail if already exists
-    except Exception:
-        pass
-    return qs_repo
 
 @app.route("/healthz")
 def healthz():
@@ -172,15 +152,12 @@ def prompt_api():
     if not prompt:
         return jsonify({"error":"prompt required"}), 400
 
-    # slug: 2-3 keywords approach
     slug_base = _slug_from_prompt(prompt)
-    slug = slug_base  # without -quickstart suffix for factory arg; qs repo adds it
+    slug = slug_base
     h1, shortDesc, matched, domain = _parse_prompt(prompt)
 
-    # dedup check
     dedup = _dedup_check(prompt, matched)
     if dedup.get("exists"):
-        # return dedup result with 200, frontend shows reuse suggestion
         qs_url = dedup.get("url", f"https://github.com/jkershawrh/{dedup.get('existing','')}")
         return jsonify({
             "qsRepo": qs_url,
@@ -197,17 +174,13 @@ def prompt_api():
             "ts": int(time.time())
         })
 
-    # try live factory scaffold
     scaffold_h1, scaffold_desc, scaffold_log, helm_lint = _try_factory_scaffold(slug, prompt)
     if scaffold_h1:
         h1 = scaffold_h1
         if scaffold_desc:
             shortDesc = scaffold_desc
 
-    # Try GitHub repo create (best-effort, don't fail)
-    # Only if not in dedup mode - quick creation attempt
     qsRepo = f"https://github.com/jkershawrh/{slug}-quickstart"
-    # fire-and-forget gh create if available (with timeout)
     try:
         subprocess.run(["gh", "repo", "create", f"jkershawrh/{slug}-quickstart", "--public", "--description", shortDesc[:100]], capture_output=True, text=True, timeout=5)
     except Exception:
@@ -216,7 +189,6 @@ def prompt_api():
     labSlug = slug.replace("-quickstart","")+"-lab" if "lab" not in slug else slug
     labRepo = f"https://github.com/jkershawrh/{labSlug}"
 
-    # also expose transcription-specific check: if user asks transcribe, ensure not drift
     resp = {
         "qsRepo": qsRepo,
         "h1": h1,
