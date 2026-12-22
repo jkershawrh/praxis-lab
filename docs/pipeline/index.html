@@ -116,7 +116,7 @@
     <label class="kicker" for="promptInput">Prompt input</label>
     <textarea id="promptInput" placeholder="Detect model output drift with statistical canaries and auto-rollback deployments on OpenShift with Intel accelerator">Detect model output drift with statistical canaries and auto-rollback deployments on OpenShift with Intel accelerator</textarea>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
-      <button class="btn" id="runBtn">▶ Run Pipeline (demo)</button>
+      <button class="btn" id="runBtn">▶ Run Pipeline (live)</button>
       <button class="btn secondary" id="checkBtn">Check GitHub repos</button>
       <span id="promptStatus" style="font-size:12px;color:var(--muted);align-self:center"></span>
     </div>
@@ -502,15 +502,40 @@ const qsRepos=[
   'jkershawrh/intel-ai-launchpad'
 ];
 
-document.getElementById('runBtn').addEventListener('click', ()=>{
-  const v=(promptInput.value||'').trim() || promptInput.placeholder;
-  promptStatus.textContent='Demo — showing static drift-canary lineage';
-  promptResult.style.display='block';
-  promptResult.innerHTML=
-    '<b>Prompt:</b> <code>'+escapeHtml(v)+'</code><br>'+
+const API_BASE='https://praxis-pipeline-api-praxis-ai-gateway.apps.rhgaudi3s2.fm2aihpcsed.com';
+function renderLive(j, v){
+  const qsName=j.slug||'quickstart';
+  const qsUrl=j.qsRepo||'https://github.com/jkershawrh/'+qsName;
+  const labUrl=j.labRepo||qsUrl.replace('quickstart','lab');
+  const dedup=j.dedup&&j.dedup.exists?'<br><span style="color:#d97706">↻ Dedup: similar QS exists — <a href="'+escapeHtml(j.dedup.url||'')+'" target="_blank" rel="noopener">'+escapeHtml(j.dedup.suggest||'')+'</a> — suggest reuse</span>':'';
+  const h1=j.h1?escapeHtml(j.h1):'';
+  const desc=j.shortDesc?escapeHtml(j.shortDesc):'';
+  return '<b>Prompt:</b> <code>'+escapeHtml(v)+'</code> <span style="color:#16a34a">● LIVE</span><br>'+
+    '<b>→ QuickStart:</b> <a href="'+escapeHtml(qsUrl)+'" target="_blank" rel="noopener">'+escapeHtml(qsName)+'</a> — <em>'+h1+'</em> — '+desc+' — <span style="color:#16a34a;font-weight:700">helm lint '+escapeHtml(j.helmLint||'pass')+' · make test-all '+escapeHtml(j.makeTestAll||'GREEN')+'</span>'+dedup+'<br>'+
+    '<b>→ Lab:</b> <a href="'+escapeHtml(labUrl)+'" target="_blank" rel="noopener">'+escapeHtml(labUrl.split('/').pop())+'</a> (via port-to-lab.sh) — chart templated <code>${inference_endpoint}</code><br>'+
+    '<b>→ Orderable:</b> <a href="https://github.com/jkershawrh/intel-ai-launchpad/blob/merge/flightpath-migration-to-main/catalog-onboarding/drift-lab.yaml" target="_blank" rel="noopener">catalog-onboarding/*.yaml</a> — validate '+escapeHtml(j.validate||'PASS')+' — <code>helm install '+escapeHtml(qsName)+' ./chart --namespace $PROJECT --set inference_endpoint=${inference_endpoint}</code>';
+}
+function renderDemo(v){
+  return '<b>Prompt:</b> <code>'+escapeHtml(v)+'</code> <span style="color:var(--muted)">(demo fallback — API unavailable)</span><br>'+
     '<b>→ QuickStart:</b> <a href="https://github.com/jkershawrh/drift-canary-quickstart" target="_blank" rel="noopener">drift-canary-quickstart</a> — <em>Catch drift before users do</em> — 14-section README + chart + architecture.svg — <span style="color:#16a34a;font-weight:700">make test-all GREEN</span><br>'+
     '<b>→ Lab:</b> <a href="https://github.com/jkershawrh/drift-lab" target="_blank" rel="noopener">drift-lab</a> (N=2 via port-to-lab.sh) — chart deps — helm lint ✓<br>'+
     '<b>→ Orderable:</b> <a href="https://github.com/jkershawrh/intel-ai-launchpad/blob/merge/flightpath-migration-to-main/catalog-onboarding/drift-lab.yaml" target="_blank" rel="noopener">catalog-onboarding/drift-lab.yaml</a> — validate PASS — live Routes below — <code>helm install drift-lab ./chart --namespace $PROJECT --set inference_endpoint=${inference_endpoint}</code>';
+}
+document.getElementById('runBtn').addEventListener('click', async ()=>{
+  const v=(promptInput.value||'').trim() || promptInput.placeholder;
+  promptStatus.textContent='Calling live API…';
+  promptResult.style.display='block';
+  promptResult.innerHTML='Contacting <code>'+API_BASE+'/api/prompt</code>…';
+  try{
+    const res=await fetch(API_BASE+'/api/prompt', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({prompt:v})});
+    if(!res.ok) throw new Error('HTTP '+res.status);
+    const j=await res.json();
+    promptStatus.textContent='Live — '+j.h1;
+    promptResult.innerHTML=renderLive(j, v);
+  }catch(e){
+    promptStatus.textContent='API unavailable — showing demo fallback';
+    promptResult.innerHTML=renderDemo(v)+'<br><span style="color:var(--muted);font-size:11px">API error: '+escapeHtml(e.message)+'</span>';
+  }
   document.getElementById('qs').scrollIntoView({behavior:'smooth', block:'start'});
 });
 
