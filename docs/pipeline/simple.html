@@ -148,14 +148,27 @@ async function run(){
     if(r.ok) apiData=await r.json();
   }catch(e){ /* offline -> demo */ }
 
-  // Play progression deterministically; if apiData exists, surface its fields
-  const qsName = apiData?.qs?.name || apiData?.quickstart?.name || "drift-canary-quickstart";
-  const qsH1 = apiData?.qs?.h1 || "Catch drift before it becomes debt";
-  const reused = apiData?.qs?.reused ?? apiData?.dedup?.reused ?? null;
-  const reuseText = reused===true ? "reused (dedup hit)" : reused===false ? "new (scaffolded)" : "demo — drift-canary-quickstart (reused in cache)";
+  // Live API returns h1/qsRepo/slug/dedup; fall back to demo only if no apiData
+  let qsName, qsH1, reuseText, liveMode;
+  if(apiData && apiData.h1){
+    qsName = apiData.slug ? apiData.slug + "-quickstart" : (apiData.qsRepo ? apiData.qsRepo.split("/").pop() : "drift-canary-quickstart");
+    qsH1 = apiData.h1;
+    liveMode = true;
+    if(apiData.dedup && apiData.dedup.exists){
+      reuseText = "dedup hit — " + (apiData.dedup.existing || "existing QS");
+    } else {
+      reuseText = "live — scaffolded from prompt";
+    }
+  } else {
+    qsName = apiData?.qs?.name || apiData?.quickstart?.name || "drift-canary-quickstart";
+    qsH1 = apiData?.qs?.h1 || "Catch drift before it becomes debt";
+    const reused = apiData?.qs?.reused ?? apiData?.dedup?.reused ?? null;
+    reuseText = reused===true ? "reused (dedup hit)" : reused===false ? "new (scaffolded)" : "demo — drift-canary-quickstart (reused in cache)";
+    liveMode = false;
+  }
   qsReuseEl.textContent = reuseText;
 
-  const s1=addStep("1",`<b>Factory</b> — <code>--from-prompt</code> → scaffolded <b>${qsName}</b><br><span class="muted">H1: ${qsH1} • ${reuseText}</span>`,"run");
+  const s1=addStep("1",`<b>Factory</b> — <code>--from-prompt</code> → <b>${qsName}</b> ${liveMode ? '<span class="badge green">live</span>' : '<span class="badge">demo</span>'}<br><span class="muted">H1: ${qsH1} • ${reuseText}</span>`,"run");
   await wait(450); s1.c.className="n done";
 
   const s2=addStep("2",`<b>QS validation</b> — <span class="badge green">helm lint PASS</span> <span class="badge green">make test-all GREEN</span>`,"run");
