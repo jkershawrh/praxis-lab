@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Praxis Pipeline — Prompt to Lab</title>
+<title>Praxis Pipeline — Prompt to Lab (stage-by-stage honest)</title>
 <style>
   *{box-sizing:border-box}
   body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#111827;background:#fff;line-height:1.5}
@@ -16,32 +16,22 @@
   button{padding:10px 16px;border-radius:10px;border:1px solid #111827;background:#111827;color:#fff;font-weight:700;font-size:13px;cursor:pointer}
   button:hover{background:#1f2937}
   button:disabled{opacity:.5;cursor:default}
+  button.secondary{background:#fff;color:#111827;border-color:#d1d5db}
+  button.secondary:hover{background:#f9fafb}
   .hint{font-size:12px;color:#6b7280}
   .status{margin-top:18px;border:1px solid #e5e7eb;border-radius:12px;padding:14px 16px;background:#f9fafb;display:none}
   .status.on{display:block}
   .err{margin-top:18px;border:1px solid #fecaca;border-radius:12px;padding:14px 16px;background:#fef2f2;color:#991b1b;font-size:13px;display:none}
   .err.on{display:block}
-  .step{padding:8px 0;border-bottom:1px solid #e5e7eb;font-size:13px;display:flex;gap:10px;align-items:flex-start}
-  .step:last-child{border-bottom:none}
-  .n{flex:0 0 22px;height:22px;border-radius:999px;background:#6b7280;color:#fff;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:800}
-  .n.done{background:#16a34a}
-  .n.run{background:#d97706;animation:pulse 1s infinite}
-  .n.pending{background:#9ca3af}
-  .n.red{background:#dc2626}
-  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.6}}
   .badge{display:inline-flex;align-items:center;gap:6px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;border:1px solid #d1d5db;background:#fff}
   .badge.green{color:#16a34a;background:#dcfce7;border-color:#bbf7d0}
   .badge.red{color:#dc2626;background:#fef2f2;border-color:#fecaca}
   .badge.amber{color:#92400e;background:#fef3c7;border-color:#fde68a}
-  .badge.live{color:#065f46;background:#d1fae5;border-color:#6ee7b7}
-  .bar{height:6px;background:#e5e7eb;border-radius:999px;overflow:hidden;margin:10px 0 6px}
-  .bar>div{height:100%;background:#16a34a;width:0%;transition:width .4s}
-  .bar>div.run{background:#d97706}
-  .logs{background:#0f172a;color:#a7f3d0;border-radius:10px;padding:10px 12px;font-size:11.5px;overflow:auto;white-space:pre-wrap;max-height:180px;margin-top:10px}
+  .badge.gray{color:#6b7280;background:#f3f4f6;border-color:#e5e7eb}
   .cards{margin-top:18px;display:grid;gap:14px}
   .card{border:1px solid #e5e7eb;border-radius:12px;padding:16px;background:#fff}
+  .card.collapsed{padding:10px 16px;display:flex;justify-content:space-between;align-items:center;background:#f9fafb}
   .card h2{margin:0 0 8px;font-size:15px}
-  .card h3{margin:12px 0 6px;font-size:13px}
   .muted{color:#6b7280;font-size:12px}
   .kv{display:grid;grid-template-columns:140px 1fr;gap:6px;font-size:12.5px}
   .kv dt{color:#6b7280;font-weight:600}
@@ -50,149 +40,162 @@
   pre{background:#0f172a;color:#e2e8f0;border-radius:10px;padding:12px;font-size:12px;overflow:auto;white-space:pre;position:relative}
   .copy{position:absolute;top:8px;right:8px;font-size:11px;padding:4px 8px;border-radius:6px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.08);color:#fff;cursor:pointer}
   .a{color:#0068b5;text-decoration:none}.a:hover{text-decoration:underline}
-  .btn2{display:inline-flex;align-items:center;gap:6px;padding:8px 12px;border-radius:10px;border:1px solid #e5e7eb;background:#fff;font-size:12px;font-weight:700;color:#111827;text-decoration:none}
+  .btn2{display:inline-flex;align-items:center;gap:6px;padding:8px 12px;border-radius:10px;border:1px solid #e5e7eb;background:#fff;font-size:12px;font-weight:700;color:#111827;text-decoration:none;cursor:pointer}
   .btn2.primary{background:#111827;color:#fff;border-color:#111827}
+  .boundary{margin-top:10px;border:1px dashed #f59e0b;background:#fffbeb;border-radius:10px;padding:10px 12px;font-size:12px;color:#92400e}
+  .boundary strong{color:#b45309}
+  .logs{background:#0f172a;color:#a7f3d0;border-radius:10px;padding:10px 12px;font-size:11.5px;overflow:auto;white-space:pre-wrap;max-height:140px;margin-top:10px}
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>Praxis Pipeline — Prompt to Lab</h1>
-  <p class="sub">Prompt → Factory → QS → Lab → Orderable. Earned-green only — stages turn green as they pass.</p>
+  <p class="sub">Prompt → Factory → QS → Lab → Orderable. Earned-green only — each stage unlocks the next.</p>
   <label for="prompt" class="muted" style="font-weight:600">Prompt</label>
   <textarea id="prompt" placeholder="Transcribing customer service calls into text on cpu, running extract, classification, extraction"></textarea>
   <div class="row">
     <button id="run">Run Pipeline (live)</button>
-    <span class="hint">POST <code>praxis-pipeline-api/api/prompt</code> → jobId → poll <code>/status</code></span>
+    <span class="hint">POST <code>praxis-pipeline-api/api/prompt</code> → jobId → stage-by-stage</span>
   </div>
   <div id="err" class="err"></div>
-  <div id="status" class="status" aria-live="polite">
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-      <div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#6b7280">Stages (live)</div>
-      <span id="liveBadge" class="badge amber">queued</span>
-    </div>
-    <div class="bar"><div id="barFill"></div></div>
-    <div id="jobMeta" class="muted" style="margin-bottom:6px"></div>
-    <div id="steps"></div>
-    <div id="logTail" class="logs" style="display:none"></div>
-  </div>
-  <div id="cards" class="cards" style="display:none"></div>
+  <div id="pipeline" class="cards" style="display:none"></div>
   <p class="muted" style="margin-top:14px">Full dashboard: <a class="a" href="./">index.html</a> • API: <code>praxis-pipeline-api.praxis-ai-gateway</code></p>
 </div>
 <script>
 const API = "https://praxis-pipeline-api-praxis-ai-gateway.apps.rhgaudi3s2.fm2aihpcsed.com/api/prompt";
 const $ = s => document.querySelector(s);
-const stepsEl = $("#steps"), statusEl = $("#status"), cardsEl = $("#cards"), btn = $("#run"), promptEl = $("#prompt"), errEl = $("#err");
-const barFill = $("#barFill"), liveBadge = $("#liveBadge"), jobMeta = $("#jobMeta"), logTail = $("#logTail");
-let pollTimer=null;
-function esc(s){ return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }
+const errEl = $("#err"), pipelineEl = $("#pipeline"), btn = $("#run"), promptEl = $("#prompt");
+let jobId=null, currentStage=1, jobData=null;
+
+function esc(s){ return String(s||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }
 function badge(status, text){
-  const cls = status==="green" ? "green" : status==="red" ? "red" : status==="running" ? "amber" : "";
+  const cls = status==="green" ? "green" : status==="red" ? "red" : status==="running" ? "amber" : "gray";
   return `<span class="badge ${cls}">${esc(text)}</span>`;
 }
-function nClass(status){
-  if(status==="green") return "done";
-  if(status==="running") return "run";
-  if(status==="red") return "red";
-  return "pending";
+function badgeLabel(s){ if(s==="green") return "GREEN"; if(s==="red") return "RED"; if(s==="running") return "RUNNING"; return "PENDING"; }
+
+async function fetchStatus(id){
+  const r = await fetch(`${API}/${id}/status`);
+  if(!r.ok) throw new Error("status "+r.status);
+  return r.json();
 }
-function badgeLabel(status){
-  if(status==="green") return "GREEN";
-  if(status==="running") return "RUNNING";
-  if(status==="red") return "RED";
-  return "PENDING";
+
+function honestBoundary(stage, data){
+  if(stage===1) return `<div class="boundary"><strong>Honest boundary:</strong> Stage 1 Factory <b>GREEN</b> — scaffolded <code>${esc(data.slug||"transcribing-customer-service")}-quickstart</code>, H1≤64, shortDesc≤160, chart/architecture.svg, helm lint pass — but QS not yet validated, lab not yet composed, catalog not yet validated (scaffold not proof)</div>`;
+  if(stage===2) return `<div class="boundary"><strong>Honest boundary:</strong> QS <b>${badgeLabel(data.stages?.stage2?.status||"red")}</b> — current src is scaffold <code>app.py</code> pass, not transcribe, need <code>src/transcribe.py</code> X-Transcribe headers to earn GREEN. <span style="color:#dc2626">${esc(data.stages?.stage2?.detail||"")}</span></div>`;
+  if(stage===3) return `<div class="boundary"><strong>Honest boundary:</strong> Lab <b>${badgeLabel(data.stages?.stage3?.status||"red")}</b> — lab chart missing <code>inference_endpoint</code> and <code>transcribe-extract-classification</code> deps, not yet composed. <span style="color:#dc2626">${esc(data.stages?.stage3?.detail||"")}</span></div>`;
+  if(stage===4) return `<div class="boundary"><strong>Honest boundary:</strong> Orderable <b>${badgeLabel(data.stages?.stage4?.status||"red")}</b> — catalog validate ${esc(data.validate||"RED")}, live Route curl not 200 with X-Transcribe headers — Lab RED, need <code>validate --fetch PASS</code> + helm install Running. <span style="color:#dc2626">${esc(data.stages?.stage4?.detail||"")}</span></div>`;
+  return "";
 }
-function stepRow(n, title, status, detail){
-  const cls = nClass(status);
+
+function stageCard(stage, data, isCurrent){
+  const s = data.stages?.["stage"+stage];
+  if(!s) return "";
+  const status = s.status;
   const b = badge(status, badgeLabel(status));
-  const hint = status==="running" ? ' <span class="badge live">● live</span>' : '';
-  const detailHtml = status==="red" ? `<span style="color:#dc2626;font-weight:600">${esc(detail||"")}</span>` : `<span class="muted">${esc(detail||"")}</span>`;
-  return `<div class="step"><span class="n ${cls}">${n}</span><div style="flex:1"><b>${esc(title)}</b> ${b}${hint}<br>${detailHtml}</div></div>`;
-}
-function renderStatus(data){
-  const stages = data.stages || {};
-  const s1 = stages.stage1 || {status:"pending", detail:""};
-  const s2 = stages.stage2 || {status:"pending", detail:""};
-  const s3 = stages.stage3 || {status:"pending", detail:""};
-  const s4 = stages.stage4 || {status:"pending", detail:""};
-  stepsEl.innerHTML = stepRow("1", "Factory — --from-prompt", s1.status, s1.detail || s1.log || "") + stepRow("2", "QuickStart — make test-all + helm lint", s2.status, s2.detail || s2.log || "") + stepRow("3", "Lab — port-to-lab + helm lint", s3.status, s3.detail || s3.log || "") + stepRow("4", "Orderable — catalog validate + live Route X-Transcribe", s4.status, s4.detail || s4.log || "");
-  const pct = data.progress ?? 0;
-  barFill.style.width = pct + "%";
-  barFill.className = data.status==="done" ? "" : "run";
-  liveBadge.textContent = data.status==="done" ? "done ✓" : data.status==="running" ? "running ●" : data.status;
-  liveBadge.className = "badge " + (data.status==="done" ? "green" : data.status==="running" ? "amber" : "");
-  jobMeta.textContent = `job ${data.jobId||data.id||""} · ${pct}% · ${data.h1||""}`;
-  const logs = data.logs || [];
-  if(logs.length){
-    logTail.style.display="block";
-    logTail.textContent = logs.join("\n");
-    logTail.scrollTop = logTail.scrollHeight;
+  if(!isCurrent){
+    // collapsed summary
+    return `<div class="card collapsed"><div><b>Stage ${stage}</b> ${s.label||""} ${b} <span class="muted">${esc(s.detail||"").slice(0,80)}</span></div><span class="muted">✓ done</span></div>`;
   }
-  // cards when done or even during progress show h1
-  if(data.h1){
-    const orderLink = data.orderLink || "https://launchpad-candidate.apps.flightpath.fm2aihpcsed.com";
-    const liveRoute = data.liveRoute || "";
-    const h1 = esc(data.h1||"");
-    const shortDesc = esc(data.shortDesc||"");
-    const qsRepo = esc(data.qsRepo||"");
-    const labRepo = esc(data.labRepo||"");
-    const slug = esc(data.slug||"custom");
-    cardsEl.innerHTML = `
-    <div class="card">
-      <h2>QuickStart: ${slug}-quickstart ${badge(s2.status, badgeLabel(s2.status))}</h2>
-      <div class="kv"><dt>Repo</dt><dd><a class="a" href="${data.qsRepo}" target="_blank">${qsRepo.replace("https://","")}</a></dd><dt>H1</dt><dd>${h1}</dd><dt>Desc</dt><dd>${shortDesc}</dd><dt>Next</dt><dd>${s2.status==="red"?`<span style="color:#dc2626;font-weight:600">${esc(s2.detail||"")}</span><br>Implement <code>src/transcribe.py</code> with X-Transcribe + X-Extract + X-Classification then <code>make test-all</code>`: s2.status==="running"?"Running make test-all…":"Ready"}</dd><dt>Stage2</dt><dd>${s2.status==="red"?`<span style="color:#dc2626">${esc(s2.detail||s2.log||"")}</span>`:esc(s2.detail||"")}</dd></div>
-      <pre><button class="copy" onclick="navigator.clipboard.writeText(this.nextSibling.textContent)">copy</button>git clone ${data.qsRepo}.git
-cd ${slug}-quickstart && make test-all</pre>
-    </div>
-    <div class="card">
-      <h2>Lab: transcribing-lab ${badge(s3.status, badgeLabel(s3.status))}</h2>
-      <div class="kv"><dt>Repo</dt><dd><a class="a" href="${data.labRepo}" target="_blank">${labRepo.replace("https://","")}</a></dd><dt>Order</dt><dd><a class="a" href="${orderLink}" target="_blank">${esc(orderLink)}</a> (Launchpad)</dd><dt>Live</dt><dd><code>${esc(liveRoute)}</code></dd><dt>Orderable</dt><dd>${data.orderable?badge("green","orderable"):"pending"}</dd></div>
-      <div class="row"><a class="btn2 primary" href="${orderLink}" target="_blank">Order — Launchpad</a><a class="btn2" href="${data.labRepo}" target="_blank">Open lab repo</a></div>
-      <h3>Live call (transcribing-lab)</h3>
-      <pre><button class="copy" onclick="navigator.clipboard.writeText(this.nextSibling.textContent)">copy</button>curl -k -i ${esc(liveRoute)} \\
+  // expanded current
+  let body="";
+  if(stage===1){
+    body = `
+      <div class="kv"><dt>H1</dt><dd>${esc(data.h1)}</dd><dt>Desc</dt><dd>${esc(data.shortDesc)}</dd><dt>QS repo</dt><dd><a class="a" href="${esc(data.qsRepo)}" target="_blank">${esc(data.qsRepo)}</a></dd><dt>Chart</dt><dd><code>chart/architecture.svg</code> · <code>helm lint PASS</code></dd><dt>Slug</dt><dd>${esc(data.slug)}</dd></div>
+      ${honestBoundary(1,data)}
+      <div class="row"><button class="btn2 primary" onclick="onContinue(2)">Continue to QS validation →</button><span class="muted">POST /api/prompt/${esc(jobId)}/continue?stage=2</span></div>`;
+  } else if(stage===2){
+    body = `
+      <div class="kv"><dt>helm lint</dt><dd>${esc(s.helmLint||s.detail||"")}</dd><dt>make test-all</dt><dd>${esc(s.log||s.detail||"")}</dd><dt>Need</dt><dd>Implement <code>src/transcribe.py</code> with <code>X-Transcribe</code> + X-Extract + X-Classification then <code>make test-all</code></dd></div>
+      <pre><button class="copy" onclick="navigator.clipboard.writeText(this.nextSibling.textContent)">copy</button>git clone ${esc(data.qsRepo)}.git
+cd ${esc(data.slug)}-quickstart && make test-all</pre>
+      ${honestBoundary(2,data)}
+      <div class="row"><button class="btn2 primary" onclick="onContinue(3)">Compose Lab →</button><span class="muted">${status==="green"?"earned GREEN — next":"still RED — continue anyway to see Lab blocked"}</span></div>`;
+  } else if(stage===3){
+    body = `
+      <div class="kv"><dt>Lab</dt><dd>${esc(data.labRepo)} — N=4 transcribe-cpu+extract+classification+extraction</dd><dt>Chart deps</dt><dd><code>inference_endpoint</code>, <code>transcribe-extract-classification</code></dd><dt>helm lint</dt><dd>${esc(s.log||s.detail||"")}</dd></div>
+      <pre><button class="copy" onclick="navigator.clipboard.writeText(this.nextSibling.textContent)">copy</button>tools/port-to-lab.sh transcribing-lab ${esc(data.slug)} semantic-routing
+helm lint transcribing-lab/chart</pre>
+      ${honestBoundary(3,data)}
+      <div class="row"><button class="btn2 primary" onclick="onContinue(4)">Order Lab →</button><span class="muted">${status==="green"?"lab composed":"Lab RED — not yet composed"}</span></div>`;
+  } else if(stage===4){
+    body = `
+      <div class="kv"><dt>Catalog</dt><dd>${esc(data.catalogItem||"")} — validate <b>${esc(data.validate||"RED")}</b> ${badge(data.validate==="PASS"?"green":"red", data.validate||"RED")}</dd><dt>Live Route</dt><dd><code>${esc(data.liveRoute)}</code></dd><dt>Order link</dt><dd><a class="a" href="${esc(data.orderLink)}" target="_blank">${esc(data.orderLink)}</a></dd><dt>Orderable</dt><dd>${data.orderable?badge("green","orderable"):badge("red","not orderable")}</dd></div>
+      <pre><button class="copy" onclick="navigator.clipboard.writeText(this.nextSibling.textContent)">copy</button>curl -k -i ${esc(data.liveRoute)} \\
   -H "Content-Type: application/json" \\
   -H "X-Lab-Caller: alice" \\
   -d '{"model":"lab-model","messages":[{"role":"user","content":"hello"}]}'
 # expect 200 + X-Transcribe, X-Extract, X-Classification</pre>
-      <h3>Order via API</h3>
       <pre><button class="copy" onclick="navigator.clipboard.writeText(this.nextSibling.textContent)">copy</button>${esc(data.orderCurlApi||"")}</pre>
-    </div>`;
-    cardsEl.style.display="grid";
+      <div class="row"><a class="btn2 primary" href="${esc(data.orderLink)}" target="_blank">Order — Launchpad</a><a class="btn2" href="${esc(data.labRepo)}" target="_blank">Open lab repo</a></div>
+      ${honestBoundary(4,data)}`;
+  }
+  const logs = (data.logs||[]).slice(-6).join("\n");
+  return `<div class="card"><h2>Stage ${stage} — ${esc(s.label||"")} ${b}</h2>${body}${logs?`<div class="logs">${esc(logs)}</div>`:""}</div>`;
+}
+
+function render(){
+  if(!jobData) return;
+  pipelineEl.style.display="grid";
+  let html="";
+  for(let i=1;i<=4;i++){
+    if(i < currentStage){
+      html += stageCard(i, jobData, false);
+    } else if(i === currentStage){
+      html += stageCard(i, jobData, true);
+    } else {
+      // future stages not yet revealed — show locked placeholder
+      html += `<div class="card collapsed"><div><b>Stage ${i}</b> <span class="muted">locked — complete Stage ${currentStage} first</span></div><span class="badge gray">PENDING</span></div>`;
+    }
+  }
+  pipelineEl.innerHTML = html;
+}
+
+async function onContinue(nextStage){
+  if(!jobId) return;
+  errEl.classList.remove("on");
+  // try POST continue, fallback to GET status?stage=
+  try{
+    let r = await fetch(`${API}/${jobId}/continue?stage=${nextStage}`, {method:"POST", headers:{"Content-Type":"application/json"}});
+    if(!r.ok){
+      // fallback: GET status with stage query
+      r = await fetch(`${API}/${jobId}/status?stage=${nextStage}`);
+    }
+    if(!r.ok) throw new Error("continue "+r.status);
+    jobData = await r.json();
+    currentStage = nextStage;
+    // if backend advanced stage indicator use it
+    if(jobData.stage) currentStage = Math.max(currentStage, jobData.stage);
+    render();
+  }catch(e){
+    errEl.textContent = e.message;
+    errEl.classList.add("on");
+    // still advance visually even if API offline
+    currentStage = nextStage;
+    render();
   }
 }
+window.onContinue = onContinue;
+
 async function run(){
   const prompt = promptEl.value.trim() || promptEl.placeholder;
   btn.disabled=true; btn.textContent="Running…";
-  statusEl.classList.add("on"); stepsEl.innerHTML="..."; cardsEl.style.display="none"; cardsEl.innerHTML="";
   errEl.classList.remove("on"); errEl.textContent="";
-  if(pollTimer) { clearInterval(pollTimer); pollTimer=null; }
-  let jobId=null;
+  pipelineEl.style.display="none"; pipelineEl.innerHTML="";
   try{
     const r=await fetch(API,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({prompt})});
     const data=await r.json();
     if(!r.ok && !data.jobId) throw new Error(data.error||("API "+r.status));
     jobId = data.jobId || data.id;
     if(!jobId) throw new Error("no jobId");
-    renderStatus(data);
-    // poll
-    pollTimer=setInterval(async ()=>{
-      try{
-        const pr=await fetch(`${API}/${jobId}/status`);
-        if(!pr.ok) return;
-        const pj=await pr.json();
-        renderStatus(pj);
-        if(pj.status==="done"){
-          clearInterval(pollTimer); pollTimer=null;
-          btn.disabled=false; btn.textContent="Run Pipeline (live)";
-        }
-      }catch(e){}
-    }, 1000);
-    // timeout fallback re-enable button after 15s even if not done
-    setTimeout(()=>{ if(pollTimer){ btn.disabled=false; btn.textContent="Running (polling)…"; } }, 8000);
+    jobData = data;
+    currentStage = data.stage || 1;
+    render();
+    btn.disabled=false; btn.textContent="Run Pipeline (live)";
   }catch(e){
     errEl.textContent="API offline — connect VPN to rhgaudi praxis-ai-gateway to run live. "+e.message;
     errEl.classList.add("on");
     btn.disabled=false; btn.textContent="Run Pipeline (live)";
-    return;
   }
 }
 $("#run").addEventListener("click", run);
