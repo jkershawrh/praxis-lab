@@ -53,7 +53,7 @@ Every phase is gated, not just shipped. The lab is durable because the grade is 
 
 - [x] `port-to-lab.sh <lab> <qs1> <qs2> ...` — composes N QS into `jkershawrh/<lab>-lab` (variable-N, reuse; `Chart.yaml` dependencies on `jkershawrh/<qs>` charts, `src/{router,meter,gate}`, `frontend/`, dual-path docs, Intel + Red Hat product story) — `0c06f70`
 - [x] `catalog-scaffold.sh <lab>` — generates `catalog-onboarding/<lab>.yaml` (single showroom+workload, `workshop_cluster_ref: flightpath`, `required_models` templated, pinned `revision` SHAs) — `0c06f70`
-- [ ] Lab dedup — composition signature (sorted QS slugs) → same N + same QS → refuse unless `--force` (reuse is expected, duplicate lab is not)
+- [x] Lab dedup — composition signature (sorted QS slugs) → same N + same QS → refuse unless `--force` (reuse is expected, duplicate lab is not) — `43c66ec`
 - [ ] `validate --fetch --report` per intake + `inventory_yaml_sources.py` + `gitleaks`
 - **Gate:** CDD: `helm lint` + `helm template` per lab; BDD: lab `features/*.feature` (route→price→prove); CBT: `learning_tracks` rubrics; RAG: `validate` GREEN + `readiness` before PR merge
 
